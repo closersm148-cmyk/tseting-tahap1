@@ -188,6 +188,11 @@
     </button>
     <button id="btnZoomFit" type="button" class="px-2 py-1 rounded bg-zinc-800/80 hover:bg-zinc-700 text-zinc-200 border border-zinc-700/80 text-[11px] sm:text-xs font-medium transition">Fit</button>
 
+    <div id="pageIndicatorWrap" class="hidden items-center gap-1.5">
+      <div class="w-px h-5 bg-white/15"></div>
+      <div id="pageIndicator" class="px-2 py-1 rounded bg-zinc-900/90 border border-emerald-500/30 text-[11px] sm:text-xs font-mono text-emerald-300 whitespace-nowrap" title="Halaman yang sedang ditampilkan">1/1</div>
+    </div>
+
     <div class="w-px h-5 bg-white/15"></div>
 
     <button id="btnToggleHeader" type="button" aria-expanded="true" aria-label="Sembunyikan Header"
@@ -289,6 +294,8 @@ PENGETAHUAN KOSAKATA & LOKALISASI MANGA / DOUJIN:
       btnZoomOut: document.getElementById('btnZoomOut'),
       btnZoomFit: document.getElementById('btnZoomFit'),
       zoomLabel: document.getElementById('zoomLabel'),
+      pageIndicatorWrap: document.getElementById('pageIndicatorWrap'),
+      pageIndicator: document.getElementById('pageIndicator'),
       toast: document.getElementById('toast'),
       toastMsg: document.getElementById('toastMsg'),
       toastIcon: document.getElementById('toastIcon')
@@ -503,6 +510,8 @@ PENGETAHUAN KOSAKATA & LOKALISASI MANGA / DOUJIN:
       fitZoomToViewport();
       renderOverlays();
       el.viewport.scrollTop = 0;
+      window.scrollTo(0, 0);
+      updatePageIndicator();
     }
 
     async function handleFiles(fileList) {
@@ -592,6 +601,7 @@ PENGETAHUAN KOSAKATA & LOKALISASI MANGA / DOUJIN:
       el.mangaCanvas.style.width = `${state.imageWidth * state.zoom}px`;
       el.mangaCanvas.style.height = `${state.imageHeight * state.zoom}px`;
       renderOverlays();
+      updatePageIndicator();
     }
 
     function fitZoomToViewport() {
@@ -1141,6 +1151,58 @@ PENGETAHUAN KOSAKATA & LOKALISASI MANGA / DOUJIN:
       return union > 0 ? inter / union : 0;
     }
 
+    function updatePageIndicator() {
+      if (!state.image || !state.segments.length) {
+        el.pageIndicatorWrap.classList.add('hidden');
+        el.pageIndicatorWrap.classList.remove('flex');
+        return;
+      }
+      const { pageNumber, totalPages } = getCurrentVisibleSegment();
+      el.pageIndicator.textContent = `${pageNumber}/${totalPages}`;
+      el.pageIndicatorWrap.classList.remove('hidden');
+      el.pageIndicatorWrap.classList.add('flex');
+    }
+
+    el.viewport.addEventListener('scroll', updatePageIndicator, { passive: true });
+    window.addEventListener('scroll', updatePageIndicator, { passive: true });
+    window.addEventListener('resize', updatePageIndicator, { passive: true });
+
+    function getCurrentVisibleSegment() {
+      const segments = state.segments.length ? state.segments : [{ y: 0, h: state.imageHeight, img: state.image }];
+      if (segments.length === 1) return { seg: segments[0], pageNumber: 1, totalPages: 1 };
+
+      const pageEls = el.pagesContainer.children;
+      const vpRect = el.viewport.getBoundingClientRect();
+      const visibleTop = Math.max(0, vpRect.top);
+      const visibleBottom = Math.min(window.innerHeight, vpRect.bottom);
+      const focusY = visibleTop + Math.max(80, (visibleBottom - visibleTop) * 0.38);
+
+      let foundIdx = 0;
+      if (pageEls.length === segments.length) {
+        for (let i = 0; i < pageEls.length; i++) {
+          const r = pageEls[i].getBoundingClientRect();
+          if (r.top <= focusY && r.bottom >= focusY) {
+            foundIdx = i;
+            break;
+          }
+          if (r.top <= focusY) {
+            foundIdx = i;
+          }
+        }
+      } else {
+        const viewFocusY = (el.viewport.scrollTop + el.viewport.clientHeight * 0.35) / Math.max(0.1, state.zoom);
+        for (let i = 0; i < segments.length; i++) {
+          const s = segments[i];
+          if (viewFocusY >= s.y && viewFocusY <= s.y + s.h) {
+            foundIdx = i;
+            break;
+          }
+          if (viewFocusY > s.y + s.h) foundIdx = i;
+        }
+      }
+      return { seg: segments[foundIdx], pageNumber: foundIdx + 1, totalPages: segments.length };
+    }
+
     async function detectBalloonsOnPage() {
       if (!state.image) {
         showToast('Upload halaman manga terlebih dahulu.', 'warn');
@@ -1153,12 +1215,12 @@ PENGETAHUAN KOSAKATA & LOKALISASI MANGA / DOUJIN:
         return 0;
       }
 
+      const { seg, pageNumber, totalPages } = getCurrentVisibleSegment();
       el.btnDetectBalloons.disabled = true;
       el.btnTranslateAll.disabled = true;
-      showToast('Mendeteksi balon teks di seluruh gambar...', 'info');
+      showToast(totalPages > 1 ? `Mendeteksi balon halaman ${pageNumber}/${totalPages}...` : 'Mendeteksi balon teks di halaman ini...', 'info');
 
       const model = DEFAULT_MODEL;
-      const segments = state.segments.length ? state.segments : [{ y: 0, h: state.imageHeight }];
       const detectPrompt = `Deteksi SEMUA balon teks / gelembung percakapan (speech bubbles, thought bubbles, narration boxes) yang berisi teks di gambar manga/komik ini.
 Abaikan gambar latar atau teks yang sangat kecil/watermark di pinggir.
 Kembalikan koordinat bounding box dalam format skala normalisasi 0 sampai 1000: [ymin, xmin, ymax, xmax] untuk setiap balon, diurutkan sesuai urutan baca komik.
@@ -1167,75 +1229,71 @@ Kembalikan HANYA JSON valid dengan format persis:
 
       try {
         let addedCount = 0;
-        for (let idx = 0; idx < segments.length; idx++) {
-          const seg = segments[idx];
-          if (segments.length > 1) showToast(`Mendeteksi balon halaman ${idx + 1}/${segments.length}...`, 'info');
-          const segImg = getSegmentBase64(seg);
-          const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              contents: [{
-                parts: [
-                  { text: detectPrompt },
-                  { inlineData: { mimeType: 'image/jpeg', data: segImg } }
-                ]
-              }],
-              generationConfig: {
-                temperature: 0.1,
-                responseMimeType: 'application/json'
-              }
-            })
+        const segImg = getSegmentBase64(seg);
+        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{
+              parts: [
+                { text: detectPrompt },
+                { inlineData: { mimeType: 'image/jpeg', data: segImg } }
+              ]
+            }],
+            generationConfig: {
+              temperature: 0.1,
+              responseMimeType: 'application/json'
+            }
+          })
+        });
+
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error?.message || `HTTP ${res.status}`);
+
+        const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+        const parsed = extractJson(rawText);
+        const rawBoxes = Array.isArray(parsed.boxes)
+          ? parsed.boxes
+          : Array.isArray(parsed.balloons)
+            ? parsed.balloons.map(x => x.box_2d || x)
+            : [];
+
+        rawBoxes.forEach((coords) => {
+          if (!Array.isArray(coords) || coords.length < 4) return;
+          const [ymin, xmin, ymax, xmax] = coords.map(Number);
+          if ([ymin, xmin, ymax, xmax].some(n => Number.isNaN(n))) return;
+
+          const x = Math.max(0, Math.round((xmin / 1000) * state.imageWidth));
+          const y = seg.y + Math.max(0, Math.round((ymin / 1000) * seg.h));
+          const w = Math.min(state.imageWidth - x, Math.round(((xmax - xmin) / 1000) * state.imageWidth));
+          const h = Math.min(seg.h - (y - seg.y), Math.round(((ymax - ymin) / 1000) * seg.h));
+
+          if (w < 20 || h < 20) return;
+          if (w > state.imageWidth * 0.85 && h > seg.h * 0.85) return;
+
+          const candidate = { x, y, w, h };
+          const duplicate = state.balloons.some(existing => computeIoU(existing, candidate) > 0.45);
+          if (duplicate) return;
+
+          state.balloons.push({
+            id: state.nextId++,
+            x, y, w, h,
+            sourceText: '',
+            detectedLang: '',
+            translation: '',
+            status: 'idle',
+            bgStyle: 'white',
+            textColor: '#111827',
+            fontSize: 0
           });
-
-          const data = await res.json();
-          if (!res.ok) throw new Error(data.error?.message || `HTTP ${res.status}`);
-
-          const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-          const parsed = extractJson(rawText);
-          const rawBoxes = Array.isArray(parsed.boxes)
-            ? parsed.boxes
-            : Array.isArray(parsed.balloons)
-              ? parsed.balloons.map(x => x.box_2d || x)
-              : [];
-
-          rawBoxes.forEach((coords) => {
-            if (!Array.isArray(coords) || coords.length < 4) return;
-            const [ymin, xmin, ymax, xmax] = coords.map(Number);
-            if ([ymin, xmin, ymax, xmax].some(n => Number.isNaN(n))) return;
-
-            const x = Math.max(0, Math.round((xmin / 1000) * state.imageWidth));
-            const y = seg.y + Math.max(0, Math.round((ymin / 1000) * seg.h));
-            const w = Math.min(state.imageWidth - x, Math.round(((xmax - xmin) / 1000) * state.imageWidth));
-            const h = Math.min(seg.h - (y - seg.y), Math.round(((ymax - ymin) / 1000) * seg.h));
-
-            if (w < 20 || h < 20) return;
-            if (w > state.imageWidth * 0.85 && h > seg.h * 0.85) return;
-
-            const candidate = { x, y, w, h };
-            const duplicate = state.balloons.some(existing => computeIoU(existing, candidate) > 0.45);
-            if (duplicate) return;
-
-            state.balloons.push({
-              id: state.nextId++,
-              x, y, w, h,
-              sourceText: '',
-              detectedLang: '',
-              translation: '',
-              status: 'idle',
-              bgStyle: 'white',
-              textColor: '#111827',
-              fontSize: 0
-            });
-            addedCount++;
-          });
-        }
+          addedCount++;
+        });
 
         renderOverlays();
         if (addedCount > 0) {
-          showToast(`${addedCount} balon teks terdeteksi!`, 'success');
+          showToast(totalPages > 1 ? `${addedCount} balon teks terdeteksi di halaman ${pageNumber}!` : `${addedCount} balon teks terdeteksi!`, 'success');
         } else {
-          showToast('Tidak ada balon teks baru yang terdeteksi.', 'warn');
+          showToast(totalPages > 1 ? `Tidak ada balon teks baru di halaman ${pageNumber}.` : 'Tidak ada balon teks baru yang terdeteksi.', 'warn');
         }
         return addedCount;
       } catch (err) {
@@ -1254,11 +1312,12 @@ Kembalikan HANYA JSON valid dengan format persis:
         showToast('Upload halaman manga terlebih dahulu.', 'warn');
         return;
       }
-      if (state.balloons.length === 0) {
+      let pending = state.balloons.filter(b => b.status === 'idle' || b.status === 'error');
+      if (!pending.length) {
         const found = await detectBalloonsOnPage();
         if (!found) return;
+        pending = state.balloons.filter(b => b.status === 'idle' || b.status === 'error');
       }
-      const pending = state.balloons.filter(b => b.status === 'idle' || b.status === 'error');
       if (!pending.length) {
         showToast('Semua balon sudah diterjemahkan.', 'info');
         return;
