@@ -44,7 +44,7 @@
           class="w-7 h-7 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl object-cover object-top bg-gradient-to-br from-emerald-400/25 to-pink-500/25 border border-emerald-400/40 shadow-lg shadow-pink-500/15 shrink-0" />
         <div class="min-w-0">
           <h1 class="text-xs sm:text-base font-bold tracking-tight bg-gradient-to-r from-emerald-300 via-white to-pink-300 bg-clip-text text-transparent leading-none truncate">Translate Saset Edition</h1>
-          <p class="text-[11px] text-zinc-200/90 mt-0.5 hidden sm:block drop-shadow">Penerjemah Manga berbasis AI</p>
+          <p class="text-[11px] text-zinc-200/90 mt-0.5 hidden sm:block drop-shadow">Penerjemah Manga Berbasis AI</p>
         </div>
       </div>
 
@@ -99,19 +99,19 @@
             <i data-lucide="key-round" class="w-3.5 h-3.5 text-pink-400"></i>
             <span class="hidden sm:inline">API Key:</span>
           </div>
-          <div class="relative flex-1 min-w-[140px] max-w-sm">
-            <input id="apiKeyInput" type="password" placeholder="Masukkan Gemini API Key..." autocomplete="off"
+          <div class="relative w-36 sm:w-40 shrink-0">
+            <input id="apiKeyInput" type="password" placeholder="API Key..." autocomplete="off"
               class="w-full bg-zinc-900/90 border border-zinc-700/80 focus:border-emerald-400 rounded-lg pl-2.5 pr-8 py-1 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none" />
             <button id="toggleApiKeyVis" type="button" class="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-200" title="Tampilkan/Sembunyikan">
               <i data-lucide="eye" class="w-3.5 h-3.5"></i>
             </button>
           </div>
-          <span id="apiKeyStatus" class="hidden items-center gap-1 text-[11px] text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-full">
-            <i data-lucide="check-circle-2" class="w-3 h-3"></i>
-            <span class="hidden sm:inline">Tersimpan otomatis</span>
-            <span class="sm:hidden">Tersimpan</span>
+          <span id="apiKeyStatus" class="hidden items-center justify-center p-1 text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 rounded-full" title="API Key tersimpan otomatis" aria-label="API Key tersimpan otomatis">
+            <i data-lucide="check-circle-2" class="w-3.5 h-3.5"></i>
           </span>
-          <button id="btnClearKey" type="button" class="hidden text-[11px] text-rose-400 hover:text-rose-300 underline">Hapus</button>
+          <button id="btnClearKey" type="button" class="hidden items-center justify-center p-1 rounded-md text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 transition" title="Hapus API Key" aria-label="Hapus API Key">
+            <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+          </button>
         </div>
 
         <div class="flex flex-wrap items-center gap-3">
@@ -327,10 +327,12 @@ PENGETAHUAN KOSAKATA & LOKALISASI MANGA / DOUJIN:
         el.apiKeyStatus.classList.remove('hidden');
         el.apiKeyStatus.classList.add('inline-flex');
         el.btnClearKey.classList.remove('hidden');
+        el.btnClearKey.classList.add('inline-flex');
       } else {
         el.apiKeyStatus.classList.add('hidden');
         el.apiKeyStatus.classList.remove('inline-flex');
         el.btnClearKey.classList.add('hidden');
+        el.btnClearKey.classList.remove('inline-flex');
       }
     }
 
