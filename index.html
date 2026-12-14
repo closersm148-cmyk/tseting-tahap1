@@ -1161,6 +1161,51 @@
       return map[el.sourceLang.value] || 'Auto';
     }
 
+    function getReadingOrderHint() {
+      const v = el.sourceLang.value;
+      if (v === 'ja' || v === 'zh-TW') return 'kanan ke kiri, atas ke bawah';
+      if (v === 'en' || v === 'zh-CN') return 'kiri ke kanan, atas ke bawah';
+      return 'sesuai alur baca komik (manga kanan-ke-kiri, komik barat/webtoon kiri-ke-kanan)';
+    }
+
+    function normalizeDetectedBox(coords, seg) {
+      if (!Array.isArray(coords) || coords.length < 4) return null;
+      const nums = coords.slice(0, 4).map(Number);
+      if (nums.some(n => Number.isNaN(n))) return null;
+
+      const ymin = Math.max(0, Math.min(1000, Math.min(nums[0], nums[2])));
+      const ymax = Math.max(0, Math.min(1000, Math.max(nums[0], nums[2])));
+      const xmin = Math.max(0, Math.min(1000, Math.min(nums[1], nums[3])));
+      const xmax = Math.max(0, Math.min(1000, Math.max(nums[1], nums[3])));
+
+      const rawX = Math.round((xmin / 1000) * state.imageWidth);
+      const rawY = seg.y + Math.round((ymin / 1000) * seg.h);
+      const rawW = Math.round(((xmax - xmin) / 1000) * state.imageWidth);
+      const rawH = Math.round(((ymax - ymin) / 1000) * seg.h);
+
+      if (rawW < 18 || rawH < 18) return null;
+      if (rawW > state.imageWidth * 0.85 && rawH > seg.h * 0.85) return null;
+
+      const pad = 3;
+      const x = Math.max(0, rawX - pad);
+      const y = Math.max(seg.y, rawY - pad);
+      const w = Math.min(state.imageWidth - x, rawW + pad * 2);
+      const h = Math.min(seg.y + seg.h - y, rawH + pad * 2);
+      const candidate = { x, y, w, h };
+
+      const duplicate = state.balloons.some(existing => {
+        if (computeIoU(existing, candidate) > 0.4) return true;
+        const ix1 = Math.max(existing.x, candidate.x);
+        const iy1 = Math.max(existing.y, candidate.y);
+        const ix2 = Math.min(existing.x + existing.w, candidate.x + candidate.w);
+        const iy2 = Math.min(existing.y + existing.h, candidate.y + candidate.h);
+        const inter = Math.max(0, ix2 - ix1) * Math.max(0, iy2 - iy1);
+        const minArea = Math.min(existing.w * existing.h, candidate.w * candidate.h);
+        return minArea > 0 && (inter / minArea) > 0.75;
+      });
+      return duplicate ? null : candidate;
+    }
+
     async function translateBalloon(id) {
       const b = state.balloons.find(item => item.id === id);
       if (!b || !state.image || b.w < 2 || b.h < 2) return;
@@ -1307,7 +1352,7 @@
       el.btnTranslateAll.disabled = true;
       showToast(totalPages > 1 ? `Terjemahkan halaman ${pageNumber}/${totalPages} (mode hemat)...` : 'Terjemahkan halaman (mode hemat)...', 'info');
 
-      const promptText = `Sumber:${getLangHint()}. Deteksi semua balon teks/narasi berisi dialog (abaikan watermark/balon kosong) urut baca, terjemahkan SEMUA kalimat secara lengkap tanpa meringkas ke ID. JSON:{"items":[{"b":[ymin,xmin,ymax,xmax],"t":"terjemahan ID lengkap"}]}`;
+      const promptText = `Sumber:${getLangHint()}. Urut baca: ${getReadingOrderHint()}. Deteksi SEMUA balon dialog, balon pikiran, kotak narasi, dan teks ucapan bebas yang berisi teks (abaikan watermark, nomor halaman, balon kosong, dan gambar latar). Kotak [ymin,xmin,ymax,xmax] (0-1000) harus melingkupi penuh area teks di dalam tiap balon tanpa melebar ke ekor balon. Terjemahkan seluruh kalimat tiap balon secara lengkap ke ID tanpa meringkas. JSON:{"items":[{"b":[ymin,xmin,ymax,xmax],"t":"terjemahan ID lengkap"}]}`;
 
       try {
         const segImg = getSegmentBase64(seg);
@@ -1334,27 +1379,15 @@
 
         items.forEach((it) => {
           const coords = it && (it.b || it.box);
-          if (!Array.isArray(coords) || coords.length < 4) return;
-          const [ymin, xmin, ymax, xmax] = coords.map(Number);
-          if ([ymin, xmin, ymax, xmax].some(n => Number.isNaN(n))) return;
-
-          const x = Math.max(0, Math.round((xmin / 1000) * state.imageWidth));
-          const y = seg.y + Math.max(0, Math.round((ymin / 1000) * seg.h));
-          const w = Math.min(state.imageWidth - x, Math.round(((xmax - xmin) / 1000) * state.imageWidth));
-          const h = Math.min(seg.h - (y - seg.y), Math.round(((ymax - ymin) / 1000) * seg.h));
-
-          if (w < 20 || h < 20) return;
-          if (w > state.imageWidth * 0.85 && h > seg.h * 0.85) return;
-
-          const candidate = { x, y, w, h };
-          if (state.balloons.some(existing => computeIoU(existing, candidate) > 0.45)) return;
+          const candidate = normalizeDetectedBox(coords, seg);
+          if (!candidate) return;
 
           const tr = (it.t || it.translation || '').trim();
           if (!tr) return;
 
           state.balloons.push({
             id: state.nextId++,
-            x, y, w, h,
+            x: candidate.x, y: candidate.y, w: candidate.w, h: candidate.h,
             sourceText: '',
             detectedLang: '',
             translation: tr,
@@ -1383,7 +1416,7 @@
     }
 
     function getSegmentBase64(seg) {
-      const maxDim = 1024;
+      const maxDim = 1280;
       const scale = Math.min(1, maxDim / Math.max(state.imageWidth, seg.h));
       const off = document.createElement('canvas');
       off.width = Math.max(1, Math.round(state.imageWidth * scale));
@@ -1394,7 +1427,7 @@
       } else {
         drawRegionFromSegments(offCtx, 0, seg.y, state.imageWidth, seg.h, off.width, off.height);
       }
-      return off.toDataURL('image/jpeg', 0.82).split(',')[1];
+      return off.toDataURL('image/jpeg', 0.85).split(',')[1];
     }
 
     function computeIoU(a, b) {
@@ -1476,62 +1509,43 @@
       el.btnTranslateAll.disabled = true;
       showToast(totalPages > 1 ? `Mendeteksi balon halaman ${pageNumber}/${totalPages}...` : 'Mendeteksi balon teks di halaman ini...', 'info');
 
-      const model = DEFAULT_MODEL;
-      const detectPrompt = `Deteksi balon teks/narasi komik (abaikan watermark), urutkan sesuai baca. JSON: {"boxes":[[ymin,xmin,ymax,xmax],...]} skala 0-1000.`;
+      const detectSys = `Kamu detektor koordinat balon teks komik presisi. Fokus pada area dalam balon dialog, balon pikiran, kotak narasi, dan teks ucapan bebas yang benar-benar berisi teks. Abaikan watermark, nomor halaman, balon kosong, dan efek gambar tanpa kalimat.`;
+      const detectPrompt = `Urut baca: ${getReadingOrderHint()}. Kembalikan semua koordinat balon berisi teks dalam skala 0-1000 [ymin,xmin,ymax,xmax] yang pas melingkupi seluruh area teks dalam tiap balon (jangan terlalu sempit dan jangan melebar ke ekor balon). JSON:{"boxes":[[ymin,xmin,ymax,xmax],...]}`;
 
       try {
         let addedCount = 0;
         const segImg = getSegmentBase64(seg);
-        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{
-              parts: [
-                { text: detectPrompt },
-                { inlineData: { mimeType: 'image/jpeg', data: segImg } }
-              ]
-            }],
-            generationConfig: {
-              temperature: 0.1,
-              maxOutputTokens: 1024,
-              thinkingConfig: { thinkingLevel: 'MINIMAL' },
-              responseMimeType: 'application/json'
-            }
-          })
+        const data = await callGeminiWithRetry(apiKey, {
+          systemInstruction: { parts: [{ text: detectSys }] },
+          contents: [{
+            parts: [
+              { text: detectPrompt },
+              { inlineData: { mimeType: 'image/jpeg', data: segImg } }
+            ]
+          }],
+          generationConfig: {
+            temperature: 0.1,
+            maxOutputTokens: 1024,
+            thinkingConfig: { thinkingLevel: 'MINIMAL' },
+            responseMimeType: 'application/json'
+          }
         });
-
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error?.message || `HTTP ${res.status}`);
 
         const rawText = getResponseText(data) || '{}';
         const parsed = extractJson(rawText);
         const rawBoxes = Array.isArray(parsed.boxes)
           ? parsed.boxes
           : Array.isArray(parsed.balloons)
-            ? parsed.balloons.map(x => x.box_2d || x)
+            ? parsed.balloons.map(x => x.box_2d || x.b || x)
             : [];
 
         rawBoxes.forEach((coords) => {
-          if (!Array.isArray(coords) || coords.length < 4) return;
-          const [ymin, xmin, ymax, xmax] = coords.map(Number);
-          if ([ymin, xmin, ymax, xmax].some(n => Number.isNaN(n))) return;
-
-          const x = Math.max(0, Math.round((xmin / 1000) * state.imageWidth));
-          const y = seg.y + Math.max(0, Math.round((ymin / 1000) * seg.h));
-          const w = Math.min(state.imageWidth - x, Math.round(((xmax - xmin) / 1000) * state.imageWidth));
-          const h = Math.min(seg.h - (y - seg.y), Math.round(((ymax - ymin) / 1000) * seg.h));
-
-          if (w < 20 || h < 20) return;
-          if (w > state.imageWidth * 0.85 && h > seg.h * 0.85) return;
-
-          const candidate = { x, y, w, h };
-          const duplicate = state.balloons.some(existing => computeIoU(existing, candidate) > 0.45);
-          if (duplicate) return;
+          const candidate = normalizeDetectedBox(coords, seg);
+          if (!candidate) return;
 
           state.balloons.push({
             id: state.nextId++,
-            x, y, w, h,
+            x: candidate.x, y: candidate.y, w: candidate.w, h: candidate.h,
             sourceText: '',
             detectedLang: '',
             translation: '',
