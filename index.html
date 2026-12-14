@@ -1383,7 +1383,7 @@
       }
 
       const queue = [...pending];
-      const concurrency = 2;
+      const concurrency = 4;
       let doneCount = 0;
       let errCount = 0;
 
@@ -1429,7 +1429,7 @@
     }
 
     function getSegmentBase64(seg) {
-      const maxDim = 1400;
+      const maxDim = 1024;
       const scale = Math.min(1, maxDim / Math.max(state.imageWidth, seg.h));
       const off = document.createElement('canvas');
       off.width = Math.max(1, Math.round(state.imageWidth * scale));
@@ -1440,7 +1440,7 @@
       } else {
         drawRegionFromSegments(offCtx, 0, seg.y, state.imageWidth, seg.h, off.width, off.height);
       }
-      return off.toDataURL('image/jpeg', 0.85).split(',')[1];
+      return off.toDataURL('image/jpeg', 0.80).split(',')[1];
     }
 
     function computeIoU(a, b) {
@@ -1522,8 +1522,8 @@
       el.btnTranslateAll.disabled = true;
       showToast(totalPages > 1 ? `Mendeteksi balon halaman ${pageNumber}/${totalPages}...` : 'Mendeteksi balon teks di halaman ini...', 'info');
 
-      const detectSys = `Kamu detektor koordinat box_2d balon dan blok teks komik presisi tinggi. Tandai seluruh area teks pada tiap balon dialog, balon pikiran, kotak narasi, dan blok ucapan bebas. Abaikan watermark, nomor halaman, balon kosong, serta gambar karakter atau pakaian.`;
-      const detectPrompt = `Urut baca: ${getReadingOrderHint()}. Kembalikan koordinat box_2d [ymin,xmin,ymax,xmax] (0-1000) untuk setiap balon/blok teks. Tiap box_2d WAJIB mencakup SELURUH kolom & baris teks dari huruf paling atas sampai paling bawah dan dari paling kiri sampai paling kanan (jangan memotong kolom teks vertikal/horizontal, jangan melebar ke ruang kosong putih yang jauh, dan jangan menggabungkan dua blok teks yang terpisah jarak kosong). JSON:{"balloons":[{"box_2d":[ymin,xmin,ymax,xmax],"label":"text"}]}`;
+      const detectSys = `Detektor box_2d balon & blok teks komik. Tandai seluruh area teks di tiap balon/kotak narasi (abaikan watermark, nomor halaman, balon kosong, & gambar karakter).`;
+      const detectPrompt = `Urut baca: ${getReadingOrderHint()}. Kembalikan box_2d [ymin,xmin,ymax,xmax] (0-1000) yang mencakup penuh seluruh kolom & baris tiap blok teks tanpa menggabungkan blok terpisah. JSON:{"balloons":[{"box_2d":[ymin,xmin,ymax,xmax]}]}`;
 
       try {
         let addedCount = 0;
@@ -1537,8 +1537,8 @@
             ]
           }],
           generationConfig: {
-            maxOutputTokens: 4096,
-            thinkingConfig: { thinkingLevel: 'MEDIUM' },
+            maxOutputTokens: 2048,
+            thinkingConfig: { thinkingLevel: 'LOW' },
             responseMimeType: 'application/json'
           }
         });
