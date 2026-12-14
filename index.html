@@ -1143,24 +1143,48 @@
       return off.toDataURL('image/jpeg', 0.62).split(',')[1];
     }
 
-    async function callGeminiWithRetry(apiKey, payload, retries = 1) {
+    async function callGeminiWithRetry(apiKey, payload, retries = 2) {
       const model = DEFAULT_MODEL;
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
       for (let attempt = 0; attempt <= retries; attempt++) {
-        const res = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        });
-        let data = {};
-        try { data = await res.json(); } catch (_) {}
-        if (res.ok) return data;
-        if (res.status === 429 && attempt < retries) {
-          showToast('Batas RPM/TPM tercapai, menunggu sebentar lalu coba lagi...', 'warn');
-          await new Promise(r => setTimeout(r, 2600));
-          continue;
+        try {
+          const res = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+          let data = {};
+          try { data = await res.json(); } catch (_) {}
+          if (res.ok) return data;
+
+          const msg = data.error?.message || `HTTP ${res.status}`;
+          const isOverloaded = res.status === 503 || res.status === 500 || res.status === 502 || res.status === 504 || /high demand|overloaded|unavailable/i.test(msg);
+          const isRateLimit = res.status === 429;
+
+          if (isOverloaded) {
+            if (attempt < retries) {
+              showToast('Server Sedang Padat, mencoba ulang...', 'warn');
+              await new Promise(r => setTimeout(r, 1500 * (attempt + 1)));
+              continue;
+            }
+            throw new Error('Server Sedang Padat');
+          }
+          if (isRateLimit && attempt < retries) {
+            showToast('Batas RPM/TPM tercapai, menunggu sebentar...', 'warn');
+            await new Promise(r => setTimeout(r, 2400));
+            continue;
+          }
+          throw new Error(msg);
+        } catch (err) {
+          if (attempt < retries && /Failed to fetch|NetworkError|timeout/i.test(err.message || '')) {
+            await new Promise(r => setTimeout(r, 1200));
+            continue;
+          }
+          if (/high demand|overloaded|unavailable|503/i.test(err.message || '')) {
+            throw new Error('Server Sedang Padat');
+          }
+          throw err;
         }
-        throw new Error(data.error?.message || `HTTP ${res.status}`);
       }
     }
 
@@ -1376,7 +1400,7 @@
       } catch (err) {
         b.status = 'error';
         b.sourceText = err.message;
-        if (!opts.silent) showToast(`Error balon #${b.id}: ${err.message}`, 'error');
+        if (!opts.silent) showToast(err.message === 'Server Sedang Padat' ? 'Server Sedang Padat' : `Error balon #${b.id}: ${err.message}`, 'error');
         renderOverlays();
         return false;
       }
@@ -1588,7 +1612,7 @@
         }
         return addedCount;
       } catch (err) {
-        showToast(`Gagal deteksi balon: ${err.message}`, 'error');
+        showToast(err.message === 'Server Sedang Padat' ? 'Server Sedang Padat' : `Gagal deteksi balon: ${err.message}`, 'error');
         return 0;
       } finally {
         el.btnDetectBalloons.disabled = false;
