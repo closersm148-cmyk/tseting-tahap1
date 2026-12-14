@@ -235,6 +235,12 @@
     // =========================================================================
     const STORAGE_KEY_API = 'mangalingo_gemini_api_key_v1';
     const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
+    const DEFAULT_SAFETY_SETTINGS = [
+      { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_NONE' },
+      { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_NONE' },
+      { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_NONE' },
+      { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_NONE' }
+    ];
 
     const MAX_PAGES = 200;
     const state = {
@@ -1151,7 +1157,7 @@
           const res = await fetch(url, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
+            body: JSON.stringify({ safetySettings: DEFAULT_SAFETY_SETTINGS, ...payload })
           });
           let data = {};
           try { data = await res.json(); } catch (_) {}
@@ -1575,15 +1581,23 @@
           }
         });
 
-        const rawText = getResponseText(data) || '{}';
-        const parsed = extractJson(rawText);
+        const rawText = getResponseText(data);
+        if (!rawText) {
+          const blockReason = data?.promptFeedback?.blockReason || data?.candidates?.[0]?.finishReason;
+          if (blockReason && blockReason !== 'STOP') {
+            throw new Error(`Diblokir filter API (${blockReason}). Coba seleksi manual.`);
+          }
+        }
+        const parsed = extractJson(rawText || '{}');
         const rawBoxes = Array.isArray(parsed.balloons)
           ? parsed.balloons.map(x => x.box_2d || x.b || x)
-          : Array.isArray(parsed.boxes)
-            ? parsed.boxes
-            : Array.isArray(parsed)
-              ? parsed.map(x => x.box_2d || x.b || x)
-              : [];
+          : Array.isArray(parsed.items)
+            ? parsed.items.map(x => x.box_2d || x.b || x)
+            : Array.isArray(parsed.boxes)
+              ? parsed.boxes
+              : Array.isArray(parsed)
+                ? parsed.map(x => x.box_2d || x.b || x)
+                : [];
 
         rawBoxes.forEach((coords) => {
           const rawCandidate = normalizeDetectedBox(coords, seg);
