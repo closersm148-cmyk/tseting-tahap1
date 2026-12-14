@@ -1,4 +1,4 @@
-const CACHE_NAME = 'translate-saset-pwa-v2';
+const CACHE_NAME = 'translate-saset-pwa-v3';
 const APP_SHELL = [
   './',
   './index.html',
@@ -28,6 +28,23 @@ self.addEventListener('fetch', (event) => {
   if (url.hostname.includes('generativelanguage.googleapis.com') || event.request.method !== 'GET') {
     return;
   }
+
+  const isHtml = event.request.mode === 'navigate' || url.pathname.endsWith('.html') || url.pathname.endsWith('/');
+  if (isHtml && url.origin === self.location.origin) {
+    event.respondWith(
+      fetch(event.request)
+        .then((res) => {
+          if (res && res.status === 200) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+          }
+          return res;
+        })
+        .catch(() => caches.match(event.request))
+    );
+    return;
+  }
+
   event.respondWith(
     caches.match(event.request).then((cached) => {
       return cached || fetch(event.request).then((res) => {

@@ -1312,15 +1312,17 @@
       }
     }
 
-    async function translateBalloon(id) {
+    async function translateBalloon(id, opts = {}) {
       const b = state.balloons.find(item => item.id === id);
-      if (!b || !state.image || b.w < 2 || b.h < 2) return;
+      if (!b || !state.image || b.w < 2 || b.h < 2) return false;
 
       const apiKey = el.apiKeyInput.value.trim();
       if (!apiKey) {
-        showToast('Masukkan Gemini API Key terlebih dahulu di bar atas.', 'warn');
-        el.apiKeyInput.focus();
-        return;
+        if (!opts.silent) {
+          showToast('Masukkan Gemini API Key terlebih dahulu di bar atas.', 'warn');
+          el.apiKeyInput.focus();
+        }
+        return false;
       }
 
       b.status = 'loading';
@@ -1343,7 +1345,7 @@
             thinkingConfig: { thinkingLevel: 'MINIMAL' },
             responseMimeType: 'application/json'
           }
-        });
+        }, 2);
 
         const rawText = getResponseText(data);
         const parsed = extractJson(rawText);
@@ -1352,14 +1354,16 @@
 
         b.translation = tr;
         b.status = 'done';
-        showToast(`Balon #${b.id} selesai diterjemahkan!`, 'success');
+        if (!opts.silent) showToast(`Balon #${b.id} selesai diterjemahkan!`, 'success');
+        renderOverlays();
+        return true;
       } catch (err) {
         b.status = 'error';
         b.sourceText = err.message;
-        showToast(`Error balon #${b.id}: ${err.message}`, 'error');
+        if (!opts.silent) showToast(`Error balon #${b.id}: ${err.message}`, 'error');
+        renderOverlays();
+        return false;
       }
-
-      renderOverlays();
     }
 
     async function translateBalloonsBatch(pending) {
@@ -1370,53 +1374,26 @@
         return;
       }
 
-      const CHUNK_SIZE = 8;
-      for (let i = 0; i < pending.length; i += CHUNK_SIZE) {
-        const list = pending.slice(i, i + CHUNK_SIZE);
-        list.forEach(b => { b.status = 'loading'; });
-        renderOverlays();
+      const queue = [...pending];
+      const concurrency = 2;
+      let doneCount = 0;
+      let errCount = 0;
 
-        const parts = [{
-          text: `Sumber:${getLangHint()}. Terjemahkan LENGKAP setiap gambar balon sesuai ID masing-masing tanpa meringkas, tanpa tertukar, dan tanpa ada ID yang kosong. JSON:{"items":[{"id":1,"t":"terjemahan ID lengkap"}]}`
-        }];
-        list.forEach(b => {
-          parts.push({ text: `ID ${b.id}:` });
-          parts.push({ inlineData: { mimeType: 'image/jpeg', data: cropBalloonBase64(b) } });
-        });
-
-        try {
-          const data = await callGeminiWithRetry(apiKey, {
-            systemInstruction: { parts: [{ text: SYSTEM_LINGUISTIC_PROMPT }] },
-            contents: [{ parts }],
-            generationConfig: {
-              maxOutputTokens: 2048,
-              thinkingConfig: { thinkingLevel: 'MINIMAL' },
-              responseMimeType: 'application/json'
-            }
-          });
-
-          const rawText = getResponseText(data) || '{}';
-          const parsed = extractJson(rawText);
-          const items = Array.isArray(parsed.items) ? parsed.items : [];
-          const itemMap = new Map(items.map(it => [Number(it.id), (it.t || it.translation || '').trim()]));
-
-          list.forEach(b => {
-            const tr = itemMap.get(b.id);
-            if (tr) {
-              b.translation = tr;
-              b.status = 'done';
-            } else {
-              b.status = 'error';
-            }
-          });
-        } catch (err) {
-          list.forEach(b => {
-            b.status = 'error';
-            b.sourceText = err.message;
-          });
-          showToast(`Gagal menerjemahkan batch: ${err.message}`, 'error');
+      async function worker() {
+        while (queue.length) {
+          const b = queue.shift();
+          if (!b) break;
+          const ok = await translateBalloon(b.id, { silent: true });
+          if (ok) doneCount++;
+          else errCount++;
         }
-        renderOverlays();
+      }
+
+      await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, () => worker()));
+      if (errCount > 0 && doneCount === 0) {
+        showToast(`Gagal menerjemahkan ${errCount} balon. Klik ulangi pada balon.`, 'error');
+      } else if (errCount > 0) {
+        showToast(`${doneCount} balon selesai, ${errCount} gagal (klik untuk ulangi).`, 'warn');
       }
     }
 
