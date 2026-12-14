@@ -220,7 +220,7 @@
     // =========================================================================
     // 1. MANGA TRANSLATION PROMPT
     // =========================================================================
-    const SYSTEM_LINGUISTIC_PROMPT = `Terjemahkan dialog/SFX komik (JP/EN/ZH) ke Bahasa Indonesia yang luwes, ringkas, dan natural. Pertahankan honorifik (-san/-kun/-chan/-sama/Senpai/Sensei) jika ada.`;
+    const SYSTEM_LINGUISTIC_PROMPT = `Terjemahkan SEMUA teks/dialog/SFX komik (JP/EN/ZH) ke Bahasa Indonesia yang luwes dan natural. Wajib terjemahkan setiap kalimat secara lengkap dan utuh—JANGAN meringkas, memotong, atau melewati baris mana pun. Pertahankan honorifik (-san/-kun/-chan/-sama/Senpai/Sensei) jika ada.`;
 
     // =========================================================================
     // 2. APPLICATION STATE
@@ -1040,6 +1040,15 @@
     // =========================================================================
     // 7. GEMINI API TRANSLATION (CROPPED BALLOON -> BAHASA INDONESIA)
     // =========================================================================
+    function getResponseText(data) {
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      return parts
+        .filter(p => !p.thought && typeof p.text === 'string')
+        .map(p => p.text)
+        .join('')
+        .trim();
+    }
+
     function extractJson(rawText) {
       const cleaned = (rawText || '').replace(/```json|```/gi, '').trim();
       try {
@@ -1048,7 +1057,18 @@
         const start = cleaned.indexOf('{');
         const end = cleaned.lastIndexOf('}');
         if (start !== -1 && end > start) {
-          return JSON.parse(cleaned.slice(start, end + 1));
+          try {
+            return JSON.parse(cleaned.slice(start, end + 1));
+          } catch (_) {}
+        }
+        // Fallback recovery if items array was truncated mid-stream
+        if (cleaned.includes('"items"')) {
+          const items = [];
+          const objMatches = cleaned.match(/\{[^{}]*"t"\s*:\s*"(?:\\.|[^"\\])*"[^{}]*\}/g) || [];
+          for (const m of objMatches) {
+            try { items.push(JSON.parse(m)); } catch (_) {}
+          }
+          if (items.length) return { items };
         }
         throw new Error('Respons model bukan JSON valid.');
       }
@@ -1081,14 +1101,14 @@
     }
 
     function cropBalloonBase64(b) {
-      const maxDim = 448;
+      const maxDim = 640;
       const scale = Math.min(1, maxDim / Math.max(b.w, b.h));
       const off = document.createElement('canvas');
       off.width = Math.max(1, Math.round(b.w * scale));
       off.height = Math.max(1, Math.round(b.h * scale));
       const offCtx = off.getContext('2d');
       drawRegionFromSegments(offCtx, b.x, b.y, b.w, b.h, off.width, off.height);
-      return off.toDataURL('image/jpeg', 0.72).split(',')[1];
+      return off.toDataURL('image/jpeg', 0.84).split(',')[1];
     }
 
     function cropContextBase64(b) {
@@ -1155,7 +1175,7 @@
       b.status = 'loading';
       renderOverlays();
 
-      const promptText = `Sumber:${getLangHint()}. JSON:{"t":"terjemahan ID"}`;
+      const promptText = `Sumber:${getLangHint()}. Terjemahkan seluruh teks di gambar ini secara lengkap (jangan diringkas). JSON:{"t":"terjemahan ID lengkap"}`;
       const base64Img = cropBalloonBase64(b);
 
       try {
@@ -1169,16 +1189,18 @@
           }],
           generationConfig: {
             temperature: 0.25,
-            maxOutputTokens: 128,
+            maxOutputTokens: 512,
             thinkingConfig: { thinkingLevel: 'MINIMAL' },
             responseMimeType: 'application/json'
           }
         });
 
-        const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        const rawText = getResponseText(data);
         const parsed = extractJson(rawText);
+        const tr = (parsed.t || parsed.translation || parsed.text || '').trim();
+        if (!tr) throw new Error('Hasil terjemahan kosong dari model.');
 
-        b.translation = parsed.t || parsed.translation || '(Kosong)';
+        b.translation = tr;
         b.status = 'done';
         showToast(`Balon #${b.id} selesai diterjemahkan!`, 'success');
       } catch (err) {
@@ -1228,7 +1250,7 @@
           Math.min(1000, Math.round(((b.x + b.w) / state.imageWidth) * 1000))
         ]);
 
-        const promptText = `Sumber:${getLangHint()}. Terjemahkan tiap [id,ymin,xmin,ymax,xmax] (0-1000):${JSON.stringify(boxesPayload)}. JSON:{"items":[{"id":1,"t":"terjemahan ID"}]}`;
+        const promptText = `Sumber:${getLangHint()}. Terjemahkan LENGKAP setiap kalimat pada tiap kotak [id,ymin,xmin,ymax,xmax] (0-1000) tanpa meringkas dan tanpa ada id yang kosong:${JSON.stringify(boxesPayload)}. JSON:{"items":[{"id":1,"t":"terjemahan ID lengkap"}]}`;
 
         try {
           const data = await callGeminiWithRetry(apiKey, {
@@ -1241,16 +1263,16 @@
             }],
             generationConfig: {
               temperature: 0.25,
-              maxOutputTokens: 1024,
+              maxOutputTokens: 2048,
               thinkingConfig: { thinkingLevel: 'MINIMAL' },
               responseMimeType: 'application/json'
             }
           });
 
-          const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+          const rawText = getResponseText(data) || '{}';
           const parsed = extractJson(rawText);
           const items = Array.isArray(parsed.items) ? parsed.items : [];
-          const itemMap = new Map(items.map(it => [Number(it.id), it.t || it.translation]));
+          const itemMap = new Map(items.map(it => [Number(it.id), (it.t || it.translation || '').trim()]));
 
           list.forEach(b => {
             const tr = itemMap.get(b.id);
@@ -1285,7 +1307,7 @@
       el.btnTranslateAll.disabled = true;
       showToast(totalPages > 1 ? `Terjemahkan halaman ${pageNumber}/${totalPages} (mode hemat)...` : 'Terjemahkan halaman (mode hemat)...', 'info');
 
-      const promptText = `Sumber:${getLangHint()}. Deteksi semua balon teks/narasi (abaikan watermark) urut baca, terjemahkan ke ID. JSON:{"items":[{"b":[ymin,xmin,ymax,xmax],"t":"terjemahan ID"}]}`;
+      const promptText = `Sumber:${getLangHint()}. Deteksi semua balon teks/narasi berisi dialog (abaikan watermark/balon kosong) urut baca, terjemahkan SEMUA kalimat secara lengkap tanpa meringkas ke ID. JSON:{"items":[{"b":[ymin,xmin,ymax,xmax],"t":"terjemahan ID lengkap"}]}`;
 
       try {
         const segImg = getSegmentBase64(seg);
@@ -1299,13 +1321,13 @@
           }],
           generationConfig: {
             temperature: 0.2,
-            maxOutputTokens: 1024,
+            maxOutputTokens: 2560,
             thinkingConfig: { thinkingLevel: 'MINIMAL' },
             responseMimeType: 'application/json'
           }
         });
 
-        const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+        const rawText = getResponseText(data) || '{}';
         const parsed = extractJson(rawText);
         const items = Array.isArray(parsed.items) ? parsed.items : [];
         let addedCount = 0;
@@ -1327,12 +1349,15 @@
           const candidate = { x, y, w, h };
           if (state.balloons.some(existing => computeIoU(existing, candidate) > 0.45)) return;
 
+          const tr = (it.t || it.translation || '').trim();
+          if (!tr) return;
+
           state.balloons.push({
             id: state.nextId++,
             x, y, w, h,
             sourceText: '',
             detectedLang: '',
-            translation: it.t || it.translation || '(Kosong)',
+            translation: tr,
             status: 'done',
             bgStyle: 'white',
             textColor: '#111827',
@@ -1358,7 +1383,7 @@
     }
 
     function getSegmentBase64(seg) {
-      const maxDim = 768;
+      const maxDim = 1024;
       const scale = Math.min(1, maxDim / Math.max(state.imageWidth, seg.h));
       const off = document.createElement('canvas');
       off.width = Math.max(1, Math.round(state.imageWidth * scale));
@@ -1369,7 +1394,7 @@
       } else {
         drawRegionFromSegments(offCtx, 0, seg.y, state.imageWidth, seg.h, off.width, off.height);
       }
-      return off.toDataURL('image/jpeg', 0.74).split(',')[1];
+      return off.toDataURL('image/jpeg', 0.82).split(',')[1];
     }
 
     function computeIoU(a, b) {
@@ -1469,7 +1494,7 @@
             }],
             generationConfig: {
               temperature: 0.1,
-              maxOutputTokens: 512,
+              maxOutputTokens: 1024,
               thinkingConfig: { thinkingLevel: 'MINIMAL' },
               responseMimeType: 'application/json'
             }
@@ -1479,7 +1504,7 @@
         const data = await res.json();
         if (!res.ok) throw new Error(data.error?.message || `HTTP ${res.status}`);
 
-        const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+        const rawText = getResponseText(data) || '{}';
         const parsed = extractJson(rawText);
         const rawBoxes = Array.isArray(parsed.boxes)
           ? parsed.boxes
