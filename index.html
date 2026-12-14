@@ -1328,7 +1328,7 @@
       b.status = 'loading';
       renderOverlays();
 
-      const promptText = `Sumber:${getLangHint()}. Terjemahkan seluruh teks di gambar ini secara lengkap (jangan diringkas). JSON:{"t":"terjemahan ID lengkap"}`;
+      const promptText = `Sumber:${getLangHint()}. Terjemahkan seluruh teks di gambar ini secara lengkap (jangan diringkas). Jika gambar ini TIDAK berisi teks/dialog sama sekali, kembalikan {"t":""}. JSON:{"t":"terjemahan ID lengkap"}`;
       const base64Img = cropBalloonBase64(b);
 
       try {
@@ -1350,7 +1350,15 @@
         const rawText = getResponseText(data);
         const parsed = extractJson(rawText);
         const tr = (parsed.t || parsed.translation || parsed.text || '').trim();
-        if (!tr) throw new Error('Hasil terjemahan kosong dari model.');
+        if (!tr) {
+          if (opts.dropIfEmpty) {
+            state.balloons = state.balloons.filter(item => item.id !== b.id);
+            if (state.selectedId === b.id) state.selectedId = null;
+            renderOverlays();
+            return false;
+          }
+          throw new Error('Hasil terjemahan kosong dari model.');
+        }
 
         b.translation = tr;
         b.status = 'done';
@@ -1366,12 +1374,12 @@
       }
     }
 
-    async function translateBalloonsBatch(pending) {
+    async function translateBalloonsBatch(pending, opts = {}) {
       const apiKey = el.apiKeyInput.value.trim();
       if (!apiKey) {
         showToast('Masukkan Gemini API Key terlebih dahulu di bar atas.', 'warn');
         el.apiKeyInput.focus();
-        return;
+        return 0;
       }
 
       const queue = [...pending];
@@ -1383,9 +1391,11 @@
         while (queue.length) {
           const b = queue.shift();
           if (!b) break;
-          const ok = await translateBalloon(b.id, { silent: true });
+          const beforeExists = state.balloons.some(item => item.id === b.id);
+          const ok = await translateBalloon(b.id, { silent: true, dropIfEmpty: !!opts.dropIfEmpty });
+          const afterExists = state.balloons.some(item => item.id === b.id);
           if (ok) doneCount++;
-          else errCount++;
+          else if (beforeExists && afterExists) errCount++;
         }
       }
 
@@ -1395,78 +1405,23 @@
       } else if (errCount > 0) {
         showToast(`${doneCount} balon selesai, ${errCount} gagal (klik untuk ulangi).`, 'warn');
       }
+      return doneCount;
     }
 
     async function detectAndTranslateCurrentPage() {
-      const apiKey = el.apiKeyInput.value.trim();
-      if (!apiKey) {
-        showToast('Masukkan Gemini API Key terlebih dahulu di bar atas.', 'warn');
-        el.apiKeyInput.focus();
-        return 0;
-      }
-
-      const { seg, pageNumber, totalPages } = getCurrentVisibleSegment();
+      const beforeIds = new Set(state.balloons.map(b => b.id));
+      const added = await detectBalloonsOnPage();
+      if (!added) return 0;
+      const newBalloons = state.balloons.filter(b => !beforeIds.has(b.id));
+      if (!newBalloons.length) return 0;
       el.btnDetectBalloons.disabled = true;
       el.btnTranslateAll.disabled = true;
-      showToast(totalPages > 1 ? `Terjemahkan halaman ${pageNumber}/${totalPages} (mode hemat)...` : 'Terjemahkan halaman (mode hemat)...', 'info');
-
-      const promptText = `Sumber:${getLangHint()}. Urut baca: ${getReadingOrderHint()}. Deteksi SEMUA balon dialog, balon pikiran, kotak narasi, dan blok teks ucapan (abaikan watermark, nomor halaman, balon kosong, dan gambar karakter/pakaian). Untuk tiap blok teks, box_2d [ymin,xmin,ymax,xmax] (0-1000) WAJIB mencakup SELURUH kolom & baris teks dari huruf paling atas sampai paling bawah dan dari paling kiri sampai paling kanan (jangan memotong kolom teks vertikal/horizontal, dan jangan menyertakan ruang kosong lebar atau blok karakter lain yang terpisah). Terjemahkan seluruh kalimat tiap blok secara lengkap ke ID tanpa meringkas. JSON:{"items":[{"box_2d":[ymin,xmin,ymax,xmax],"t":"terjemahan ID lengkap"}]}`;
-
       try {
-        const segImg = getSegmentBase64(seg);
-        const data = await callGeminiWithRetry(apiKey, {
-          systemInstruction: { parts: [{ text: SYSTEM_LINGUISTIC_PROMPT }] },
-          contents: [{
-            parts: [
-              { text: promptText },
-              { inlineData: { mimeType: 'image/jpeg', data: segImg } }
-            ]
-          }],
-          generationConfig: {
-            maxOutputTokens: 4096,
-            thinkingConfig: { thinkingLevel: 'MEDIUM' },
-            responseMimeType: 'application/json'
-          }
-        });
-
-        const rawText = getResponseText(data) || '{}';
-        const parsed = extractJson(rawText);
-        const items = Array.isArray(parsed.items) ? parsed.items : [];
-        let addedCount = 0;
-
-        items.forEach((it) => {
-          const coords = it && (it.box_2d || it.b || it.box);
-          const rawCandidate = normalizeDetectedBox(coords, seg);
-          if (!rawCandidate) return;
-          const candidate = refineDetectedBoxToInk(seg, rawCandidate);
-
-          const tr = (it.t || it.translation || '').trim();
-          if (!tr) return;
-
-          state.balloons.push({
-            id: state.nextId++,
-            x: candidate.x, y: candidate.y, w: candidate.w, h: candidate.h,
-            sourceText: '',
-            detectedLang: '',
-            translation: tr,
-            status: 'done',
-            bgStyle: 'white',
-            textColor: '#111827',
-            fontSize: 0
-          });
-          addedCount++;
-        });
-
-        renderOverlays();
-        if (addedCount > 0) {
-          showToast(`${addedCount} balon di halaman ${pageNumber} selesai diterjemahkan!`, 'success');
-        } else {
-          showToast(`Tidak ada balon teks baru di halaman ${pageNumber}.`, 'warn');
+        const doneCount = await translateBalloonsBatch(newBalloons, { dropIfEmpty: true });
+        if (doneCount > 0) {
+          showToast(`${doneCount} balon selesai diterjemahkan sesuai posisinya!`, 'success');
         }
-        return addedCount;
-      } catch (err) {
-        showToast(`Gagal proses halaman: ${err.message}`, 'error');
-        return 0;
+        return doneCount;
       } finally {
         el.btnDetectBalloons.disabled = false;
         el.btnTranslateAll.disabled = false;
