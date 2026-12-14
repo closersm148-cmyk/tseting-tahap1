@@ -618,15 +618,17 @@
       const style = getComputedStyle(boxDiv);
       const padX = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
       const padY = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
-      const availW = Math.max(8, boxDiv.clientWidth - padX);
-      const availH = Math.max(8, boxDiv.clientHeight - padY);
+      const availW = Math.max(6, boxDiv.clientWidth - padX);
+      const availH = Math.max(6, boxDiv.clientHeight - padY);
 
-      const minSize = 5;
-      const maxSize = Math.max(minSize, Math.min(30, Math.floor(Math.min(availW, availH) * 0.45) + 8));
+      const minSize = 4;
+      const maxSize = Math.max(minSize, Math.min(96, Math.floor(Math.min(availW, availH) * 0.72) + 12));
       let low = minSize;
       let high = maxSize;
       let best = minSize;
 
+      const prevMaxH = textEl.style.maxHeight;
+      textEl.style.maxHeight = 'none';
       while (low <= high) {
         const mid = Math.floor((low + high) / 2);
         textEl.style.fontSize = `${mid}px`;
@@ -640,6 +642,7 @@
         }
       }
       textEl.style.fontSize = `${best}px`;
+      textEl.style.maxHeight = prevMaxH || '';
     }
 
     function renderOverlays() {
@@ -724,7 +727,7 @@
         } else if (b.status === 'done' && b.translation) {
           textEl = document.createElement('div');
           textEl.setAttribute('data-balloon-text', 'true');
-          textEl.style.lineHeight = '1.2';
+          textEl.style.lineHeight = '1.15';
           textEl.style.fontFamily = '"MangaMaster Pro", "MangaMaster BB", "Comic Neue", "Comic Sans MS", sans-serif';
           textEl.style.color = b.bgStyle === 'black' ? '#ffffff' : b.textColor;
           textEl.style.wordBreak = 'keep-all';
@@ -1352,7 +1355,7 @@
       el.btnTranslateAll.disabled = true;
       showToast(totalPages > 1 ? `Terjemahkan halaman ${pageNumber}/${totalPages} (mode hemat)...` : 'Terjemahkan halaman (mode hemat)...', 'info');
 
-      const promptText = `Sumber:${getLangHint()}. Urut baca: ${getReadingOrderHint()}. Deteksi SEMUA balon dialog, balon pikiran, kotak narasi, dan teks ucapan bebas yang berisi teks (abaikan watermark, nomor halaman, balon kosong, dan gambar latar). Kotak [ymin,xmin,ymax,xmax] (0-1000) harus melingkupi penuh area teks di dalam tiap balon tanpa melebar ke ekor balon. Terjemahkan seluruh kalimat tiap balon secara lengkap ke ID tanpa meringkas. JSON:{"items":[{"b":[ymin,xmin,ymax,xmax],"t":"terjemahan ID lengkap"}]}`;
+      const promptText = `Sumber:${getLangHint()}. Urut baca: ${getReadingOrderHint()}. Deteksi SEMUA balon dialog, balon pikiran, kotak narasi, dan teks ucapan bebas yang berisi teks (abaikan watermark, nomor halaman, balon kosong, dan gambar latar). Koordinat box_2d [ymin,xmin,ymax,xmax] skala 0-1000 harus tepat menempel pada area teks di dalam masing-masing balon tanpa bergeser dan tanpa melebar ke ekor balon. Terjemahkan seluruh kalimat tiap balon secara lengkap ke ID tanpa meringkas. JSON:{"items":[{"box_2d":[ymin,xmin,ymax,xmax],"t":"terjemahan ID lengkap"}]}`;
 
       try {
         const segImg = getSegmentBase64(seg);
@@ -1365,9 +1368,9 @@
             ]
           }],
           generationConfig: {
-            temperature: 0.2,
+            temperature: 0.15,
             maxOutputTokens: 2560,
-            thinkingConfig: { thinkingLevel: 'MINIMAL' },
+            thinkingConfig: { thinkingLevel: 'LOW' },
             responseMimeType: 'application/json'
           }
         });
@@ -1378,7 +1381,7 @@
         let addedCount = 0;
 
         items.forEach((it) => {
-          const coords = it && (it.b || it.box);
+          const coords = it && (it.box_2d || it.b || it.box);
           const candidate = normalizeDetectedBox(coords, seg);
           if (!candidate) return;
 
@@ -1416,7 +1419,7 @@
     }
 
     function getSegmentBase64(seg) {
-      const maxDim = 1280;
+      const maxDim = 1400;
       const scale = Math.min(1, maxDim / Math.max(state.imageWidth, seg.h));
       const off = document.createElement('canvas');
       off.width = Math.max(1, Math.round(state.imageWidth * scale));
@@ -1509,8 +1512,8 @@
       el.btnTranslateAll.disabled = true;
       showToast(totalPages > 1 ? `Mendeteksi balon halaman ${pageNumber}/${totalPages}...` : 'Mendeteksi balon teks di halaman ini...', 'info');
 
-      const detectSys = `Kamu detektor koordinat balon teks komik presisi. Fokus pada area dalam balon dialog, balon pikiran, kotak narasi, dan teks ucapan bebas yang benar-benar berisi teks. Abaikan watermark, nomor halaman, balon kosong, dan efek gambar tanpa kalimat.`;
-      const detectPrompt = `Urut baca: ${getReadingOrderHint()}. Kembalikan semua koordinat balon berisi teks dalam skala 0-1000 [ymin,xmin,ymax,xmax] yang pas melingkupi seluruh area teks dalam tiap balon (jangan terlalu sempit dan jangan melebar ke ekor balon). JSON:{"boxes":[[ymin,xmin,ymax,xmax],...]}`;
+      const detectSys = `Kamu detektor koordinat box_2d balon teks komik presisi tinggi. Tandai hanya area teks di dalam balon dialog, balon pikiran, kotak narasi, dan teks ucapan bebas yang berisi teks. Abaikan watermark, nomor halaman, balon kosong, dan gambar latar.`;
+      const detectPrompt = `Urut baca: ${getReadingOrderHint()}. Kembalikan koordinat box_2d [ymin,xmin,ymax,xmax] skala 0-1000 yang tepat menempel pada area teks di dalam tiap balon tanpa bergeser dan tanpa melebar ke ekor balon. JSON:{"balloons":[{"box_2d":[ymin,xmin,ymax,xmax],"label":"text"}]}`;
 
       try {
         let addedCount = 0;
@@ -1525,19 +1528,21 @@
           }],
           generationConfig: {
             temperature: 0.1,
-            maxOutputTokens: 1024,
-            thinkingConfig: { thinkingLevel: 'MINIMAL' },
+            maxOutputTokens: 1536,
+            thinkingConfig: { thinkingLevel: 'LOW' },
             responseMimeType: 'application/json'
           }
         });
 
         const rawText = getResponseText(data) || '{}';
         const parsed = extractJson(rawText);
-        const rawBoxes = Array.isArray(parsed.boxes)
-          ? parsed.boxes
-          : Array.isArray(parsed.balloons)
-            ? parsed.balloons.map(x => x.box_2d || x.b || x)
-            : [];
+        const rawBoxes = Array.isArray(parsed.balloons)
+          ? parsed.balloons.map(x => x.box_2d || x.b || x)
+          : Array.isArray(parsed.boxes)
+            ? parsed.boxes
+            : Array.isArray(parsed)
+              ? parsed.map(x => x.box_2d || x.b || x)
+              : [];
 
         rawBoxes.forEach((coords) => {
           const candidate = normalizeDetectedBox(coords, seg);
