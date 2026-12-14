@@ -13,6 +13,9 @@
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Comic+Neue:wght@700&display=swap" />
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Comic+Neue:wght@700&family=Inter:wght@400;500;600;700&display=swap');
     body {
@@ -228,7 +231,7 @@
     // =========================================================================
     // 1. MANGA TRANSLATION PROMPT
     // =========================================================================
-    const SYSTEM_LINGUISTIC_PROMPT = `Terjemahkan SEMUA teks/dialog/SFX komik (JP/EN/ZH) ke Bahasa Indonesia yang luwes dan natural. Wajib terjemahkan setiap kalimat secara lengkap dan utuh—JANGAN meringkas, memotong, atau melewati baris mana pun. Pertahankan honorifik (-san/-kun/-chan/-sama/Senpai/Sensei) jika ada.`;
+    const SYSTEM_LINGUISTIC_PROMPT = `Terjemahkan SEMUA teks/dialog/SFX komik (JP/EN/ZH) ke Bahasa Indonesia yang luwes dan natural. Wajib terjemahkan setiap kalimat secara lengkap dan utuh—JANGAN meringkas, memotong, atau melewati baris mana pun. Gunakan penulisan huruf normal (Sentence case, bukan HURUF KAPITAL SEMUA) agar seragam di semua balon. Pertahankan honorifik (-san/-kun/-chan/-sama/Senpai/Sensei) jika ada.`;
 
     // =========================================================================
     // 2. APPLICATION STATE
@@ -742,7 +745,7 @@
           textEl = document.createElement('div');
           textEl.setAttribute('data-balloon-text', 'true');
           textEl.style.lineHeight = '1.15';
-          textEl.style.fontFamily = '"Comic Neue", sans-serif';
+          textEl.style.fontFamily = "'Comic Neue'";
           textEl.style.color = b.bgStyle === 'black' ? '#ffffff' : b.textColor;
           textEl.style.wordBreak = 'keep-all';
           textEl.style.overflowWrap = 'normal';
