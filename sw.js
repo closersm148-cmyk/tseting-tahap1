@@ -1,4 +1,4 @@
-const CACHE_NAME = 'translate-saset-pwa-v13';
+const CACHE_NAME = 'translate-saset-pwa-v14';
 const APP_SHELL = [
   './',
   './index.html',

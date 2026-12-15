@@ -216,7 +216,7 @@
       <i id="toggleHeaderIcon" data-lucide="panel-top-close" class="w-4 h-4"></i>
     </button>
 
-    <button id="btnClearAll" type="button" class="hidden inline-flex items-center justify-center p-1.5 rounded bg-rose-950/80 hover:bg-rose-900 text-rose-300 border border-rose-500/40 transition" title="Hapus semua seleksi balon" aria-label="Hapus semua seleksi balon">
+    <button id="btnClearAll" type="button" aria-pressed="false" class="hidden inline-flex items-center justify-center p-1.5 rounded bg-rose-950/80 hover:bg-rose-900 text-rose-300 border border-rose-500/40 transition cursor-pointer" title="Mode Hapus Balon (klik untuk mengaktifkan)" aria-label="Mode Hapus Balon">
       <i data-lucide="trash-2" class="w-4 h-4"></i>
     </button>
   </div>
@@ -263,6 +263,7 @@
       nextId: 1,
       headerHidden: false,
       selectionMode: true,
+      deleteMode: false,
       isDrawing: false,
       dragStart: null,
       movingBalloon: null,
@@ -664,7 +665,11 @@
 
     function renderOverlays() {
       el.overlayLayer.innerHTML = '';
+      if (state.balloons.length === 0 && state.deleteMode) {
+        state.deleteMode = false;
+      }
       el.btnClearAll.classList.toggle('hidden', state.balloons.length === 0);
+      updateDeleteModeUI();
       state.balloons.forEach((b) => {
         const div = document.createElement('div');
         const isSel = b.id === state.selectedId;
@@ -683,13 +688,15 @@
         div.setAttribute('data-balloon-box', String(b.id));
         div.setAttribute('data-selected', isSel ? 'true' : 'false');
         div.className = `group absolute pointer-events-auto transition-shadow flex items-center justify-center text-center rounded-lg ${
-          isMoveMode
-            ? 'ring-2 ring-emerald-400 shadow-lg cursor-move'
-            : isResizeMode
-              ? 'ring-2 ring-pink-400 shadow-lg cursor-default'
-              : isSel
-                ? 'ring-2 ring-pink-400/80 shadow-md cursor-pointer'
-                : 'ring-1 ring-emerald-400/60 hover:ring-pink-400 cursor-pointer'
+          state.deleteMode
+            ? 'ring-2 ring-rose-400/80 hover:ring-rose-300 hover:bg-rose-500/20 shadow-md cursor-pointer'
+            : isMoveMode
+              ? 'ring-2 ring-emerald-400 shadow-lg cursor-move'
+              : isResizeMode
+                ? 'ring-2 ring-pink-400 shadow-lg cursor-default'
+                : isSel
+                  ? 'ring-2 ring-pink-400/80 shadow-md cursor-pointer'
+                  : 'ring-1 ring-emerald-400/60 hover:ring-pink-400 cursor-pointer'
         }`;
 
         // Mode badge when move or resize mode is active
@@ -714,25 +721,6 @@
         } else {
           div.style.backgroundColor = 'rgba(110, 231, 183, 0.14)';
         }
-
-        // Delete button on hover/select
-        const delBtn = document.createElement('button');
-        delBtn.type = 'button';
-        delBtn.textContent = '×';
-        delBtn.title = 'Hapus balon ini';
-        delBtn.className = `${isSel ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'} transition-opacity absolute -top-2.5 -right-2.5 w-5 h-5 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center justify-center shadow z-20`;
-        delBtn.addEventListener('mousedown', (e) => e.stopPropagation());
-        delBtn.addEventListener('touchstart', (e) => e.stopPropagation());
-        delBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          state.balloons = state.balloons.filter(item => item.id !== b.id);
-          if (state.selectedId === b.id) {
-            state.selectedId = null;
-            state.balloonActionMode = 'none';
-          }
-          renderOverlays();
-        });
-        div.appendChild(delBtn);
 
         // Content inside selected balloon
         let textEl = null;
@@ -763,6 +751,10 @@
           errEl.textContent = 'Gagal · Klik untuk ulangi';
           errEl.addEventListener('click', (e) => {
             e.stopPropagation();
+            if (state.deleteMode) {
+              deleteBalloonById(b.id);
+              return;
+            }
             translateBalloon(b.id);
           });
           div.appendChild(errEl);
@@ -842,6 +834,10 @@
           pressInfo = null;
 
           if (dist < 10 && elapsed < 350) {
+            if (state.deleteMode) {
+              deleteBalloonById(b.id);
+              return;
+            }
             const now = Date.now();
             if (state._tapBalloonId === b.id && (now - state._lastTapTime) < 420) {
               state._tapCount += 1;
@@ -1683,12 +1679,39 @@
       return (str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     }
 
+    function updateDeleteModeUI() {
+      const on = state.deleteMode;
+      el.btnClearAll.setAttribute('aria-pressed', String(on));
+      el.btnClearAll.setAttribute('title', on ? 'Mode Hapus Balon: AKTIF (klik untuk mematikan)' : 'Mode Hapus Balon (klik untuk mengaktifkan)');
+      el.btnClearAll.className = `${state.balloons.length === 0 ? 'hidden ' : ''}inline-flex items-center justify-center p-1.5 rounded transition cursor-pointer ${
+        on
+          ? 'bg-rose-500/35 text-rose-100 border border-rose-400 ring-1 ring-rose-400/60 shadow-lg shadow-rose-500/20'
+          : 'bg-rose-950/80 hover:bg-rose-900 text-rose-300 border border-rose-500/40'
+      }`;
+    }
+
+    function deleteBalloonById(id) {
+      state.balloons = state.balloons.filter(item => item.id !== id);
+      if (state.selectedId === id) {
+        state.selectedId = null;
+        state.balloonActionMode = 'none';
+      }
+      if (state.balloons.length === 0) {
+        state.deleteMode = false;
+      }
+      renderOverlays();
+    }
+
     el.btnClearAll.addEventListener('click', () => {
       if (!state.balloons.length) return;
-      state.balloons = [];
-      state.selectedId = null;
+      state.deleteMode = !state.deleteMode;
+      if (state.deleteMode) {
+        state.balloonActionMode = 'none';
+        showToast('Mode Hapus aktif — ketuk seleksi balon yang ingin dihapus.', 'info');
+      } else {
+        showToast('Mode Hapus dimatikan.', 'info');
+      }
       renderOverlays();
-      showToast('Semua seleksi balon dihapus.', 'info');
     });
 
     function updateHeaderVisibilityUI() {
