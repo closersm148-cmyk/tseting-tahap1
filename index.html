@@ -1123,14 +1123,14 @@
     }
 
     function cropBalloonBase64(b) {
-      const maxDim = 640;
+      const maxDim = 768;
       const scale = Math.min(1, maxDim / Math.max(b.w, b.h));
       const off = document.createElement('canvas');
       off.width = Math.max(1, Math.round(b.w * scale));
       off.height = Math.max(1, Math.round(b.h * scale));
       const offCtx = off.getContext('2d');
       drawRegionFromSegments(offCtx, b.x, b.y, b.w, b.h, off.width, off.height);
-      return off.toDataURL('image/jpeg', 0.84).split(',')[1];
+      return off.toDataURL('image/jpeg', 0.86).split(',')[1];
     }
 
     function cropContextBase64(b) {
@@ -1152,7 +1152,7 @@
       return off.toDataURL('image/jpeg', 0.62).split(',')[1];
     }
 
-    async function callGeminiWithRetry(apiKey, payload, retries = 2) {
+    async function callGeminiWithRetry(apiKey, payload, retries = 3) {
       const model = DEFAULT_MODEL;
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
       for (let attempt = 0; attempt <= retries; attempt++) {
@@ -1369,10 +1369,10 @@
       b.status = 'loading';
       renderOverlays();
 
-      const promptText = `Sumber:${getLangHint()}. Terjemahkan seluruh teks di gambar ini secara lengkap (jangan diringkas). Jika gambar ini TIDAK berisi teks/dialog sama sekali, kembalikan {"t":""}. JSON:{"t":"terjemahan ID lengkap"}`;
+      const promptText = `Sumber:${getLangHint()}. Terjemahkan SEMUA tulisan pada gambar ini (dialog, narasi, biodata/profil, papan nama, angka/satuan, atau SFX) ke Bahasa Indonesia secara lengkap dan utuh tanpa meringkas. JSON:{"t":"terjemahan ID lengkap"}`;
       const base64Img = cropBalloonBase64(b);
 
-      try {
+      const requestWithLevel = async (level) => {
         const data = await callGeminiWithRetry(apiKey, {
           systemInstruction: { parts: [{ text: SYSTEM_LINGUISTIC_PROMPT }] },
           contents: [{
@@ -1382,15 +1382,34 @@
             ]
           }],
           generationConfig: {
-            maxOutputTokens: 512,
-            thinkingConfig: { thinkingLevel: 'MINIMAL' },
+            maxOutputTokens: 1024,
+            thinkingConfig: { thinkingLevel: level },
             responseMimeType: 'application/json'
           }
-        }, 2);
-
+        }, 3);
         const rawText = getResponseText(data);
+        if (!rawText) {
+          const blockReason = data?.promptFeedback?.blockReason || data?.candidates?.[0]?.finishReason;
+          if (blockReason && blockReason !== 'STOP') {
+            throw new Error(`Diblokir filter API (${blockReason})`);
+          }
+          return '';
+        }
         const parsed = extractJson(rawText);
-        const tr = (parsed.t || parsed.translation || parsed.text || '').trim();
+        return (parsed.t || parsed.translation || parsed.text || '').trim();
+      };
+
+      try {
+        let tr = '';
+        try {
+          tr = await requestWithLevel('MINIMAL');
+        } catch (firstErr) {
+          if (/Diblokir filter API|Server Sedang Padat/i.test(firstErr.message || '')) throw firstErr;
+          tr = '';
+        }
+        if (!tr) {
+          tr = await requestWithLevel('LOW');
+        }
         if (!tr) {
           if (opts.dropIfEmpty) {
             state.balloons = state.balloons.filter(item => item.id !== b.id);
@@ -1424,11 +1443,12 @@
       }
 
       const queue = [...pending];
-      const concurrency = 4;
+      const concurrency = 2;
       let doneCount = 0;
       let errCount = 0;
 
-      async function worker() {
+      async function worker(workerIdx) {
+        if (workerIdx > 0) await new Promise(r => setTimeout(r, 350));
         while (queue.length) {
           const b = queue.shift();
           if (!b) break;
@@ -1437,10 +1457,11 @@
           const afterExists = state.balloons.some(item => item.id === b.id);
           if (ok) doneCount++;
           else if (beforeExists && afterExists) errCount++;
+          if (queue.length) await new Promise(r => setTimeout(r, 250));
         }
       }
 
-      await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, () => worker()));
+      await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, (_, idx) => worker(idx)));
       if (errCount > 0 && doneCount === 0) {
         showToast(`Gagal menerjemahkan ${errCount} balon. Klik ulangi pada balon.`, 'error');
       } else if (errCount > 0) {
