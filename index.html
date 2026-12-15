@@ -216,7 +216,7 @@
       <i id="toggleHeaderIcon" data-lucide="panel-top-close" class="w-4 h-4"></i>
     </button>
 
-    <button id="btnClearAll" type="button" aria-pressed="false" class="hidden inline-flex items-center justify-center p-1.5 rounded bg-rose-950/80 hover:bg-rose-900 text-rose-300 border border-rose-500/40 transition cursor-pointer" title="Mode Hapus Balon (klik untuk mengaktifkan)" aria-label="Mode Hapus Balon">
+    <button id="btnClearAll" type="button" aria-pressed="false" class="hidden inline-flex items-center justify-center p-1.5 rounded bg-zinc-800/80 hover:bg-zinc-700 text-zinc-300 border border-zinc-700/80 transition cursor-pointer" title="Mode Hapus Balon (klik untuk mengaktifkan)" aria-label="Mode Hapus Balon">
       <i data-lucide="trash-2" class="w-4 h-4"></i>
     </button>
   </div>
@@ -631,27 +631,52 @@
       renderOverlays();
     }
 
+    let _textMeasurer = null;
+    function getTextMeasurer() {
+      if (!_textMeasurer) {
+        _textMeasurer = document.createElement('div');
+        _textMeasurer.setAttribute('aria-hidden', 'true');
+        _textMeasurer.style.position = 'fixed';
+        _textMeasurer.style.left = '-99999px';
+        _textMeasurer.style.top = '-99999px';
+        _textMeasurer.style.visibility = 'hidden';
+        _textMeasurer.style.pointerEvents = 'none';
+        _textMeasurer.style.boxSizing = 'border-box';
+        document.body.appendChild(_textMeasurer);
+      }
+      return _textMeasurer;
+    }
+
     function fitTextToBox(boxDiv, textEl) {
       if (!boxDiv || !textEl) return;
       const style = getComputedStyle(boxDiv);
-      const padX = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
-      const padY = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+      const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+      const padY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
       const availW = Math.max(6, boxDiv.clientWidth - padX);
       const availH = Math.max(6, boxDiv.clientHeight - padY);
 
+      const m = getTextMeasurer();
+      m.style.width = `${availW}px`;
+      m.style.fontFamily = textEl.style.fontFamily || "'Comic Neue'";
+      m.style.fontWeight = '700';
+      m.style.lineHeight = textEl.style.lineHeight || '1.15';
+      m.style.wordBreak = textEl.style.wordBreak || 'keep-all';
+      m.style.overflowWrap = textEl.style.overflowWrap || 'normal';
+      m.style.whiteSpace = textEl.style.whiteSpace || 'normal';
+      m.style.textAlign = 'center';
+      m.textContent = textEl.textContent;
+
       const minSize = 4;
-      const maxSize = Math.max(minSize, Math.min(96, Math.floor(Math.min(availW, availH) * 0.72) + 12));
+      const maxSize = Math.max(minSize, Math.min(120, Math.floor(Math.min(availW, availH) * 0.85) + 12));
       let low = minSize;
       let high = maxSize;
       let best = minSize;
 
-      const prevMaxH = textEl.style.maxHeight;
-      textEl.style.maxHeight = 'none';
       while (low <= high) {
         const mid = Math.floor((low + high) / 2);
-        textEl.style.fontSize = `${mid}px`;
-        const fitsW = textEl.scrollWidth <= availW + 0.5;
-        const fitsH = textEl.scrollHeight <= availH + 0.5;
+        m.style.fontSize = `${mid}px`;
+        const fitsW = m.scrollWidth <= availW + 0.5;
+        const fitsH = m.scrollHeight <= availH + 0.5;
         if (fitsW && fitsH) {
           best = mid;
           low = mid + 1;
@@ -659,8 +684,10 @@
           high = mid - 1;
         }
       }
-      textEl.style.fontSize = `${best}px`;
-      textEl.style.maxHeight = prevMaxH || '';
+      const nextFont = `${best}px`;
+      if (textEl.style.fontSize !== nextFont) {
+        textEl.style.fontSize = nextFont;
+      }
     }
 
     function renderOverlays() {
@@ -764,6 +791,7 @@
         const handles = [
           { dir: 'nw', cls: '-top-2 -left-2 cursor-nwse-resize' },
           { dir: 'n',  cls: '-top-2 left-1/2 -translate-x-1/2 cursor-ns-resize' },
+          { dir: 'ne', cls: '-top-2 -right-2 cursor-nesw-resize' },
           { dir: 'e',  cls: 'top-1/2 -right-2 -translate-y-1/2 cursor-ew-resize' },
           { dir: 'se', cls: '-bottom-2 -right-2 cursor-nwse-resize' },
           { dir: 's',  cls: '-bottom-2 left-1/2 -translate-x-1/2 cursor-ns-resize' },
@@ -972,7 +1000,12 @@
         r.div.style.width = `${boxW}px`;
         r.div.style.height = `${boxH}px`;
         r.div.style.padding = `${padPx}px`;
-        if (r.textEl) fitTextToBox(r.div, r.textEl);
+        if (r.textEl && !r._fitRaf) {
+          r._fitRaf = requestAnimationFrame(() => {
+            r._fitRaf = 0;
+            fitTextToBox(r.div, r.textEl);
+          });
+        }
         return;
       }
       if (state.movingBalloon) {
@@ -1686,7 +1719,7 @@
       el.btnClearAll.className = `${state.balloons.length === 0 ? 'hidden ' : ''}inline-flex items-center justify-center p-1.5 rounded transition cursor-pointer ${
         on
           ? 'bg-rose-500/35 text-rose-100 border border-rose-400 ring-1 ring-rose-400/60 shadow-lg shadow-rose-500/20'
-          : 'bg-rose-950/80 hover:bg-rose-900 text-rose-300 border border-rose-500/40'
+          : 'bg-zinc-800/80 hover:bg-zinc-700 text-zinc-300 border border-zinc-700/80'
       }`;
     }
 
