@@ -276,7 +276,7 @@
     // =========================================================================
     // 1. MANGA TRANSLATION PROMPT
     // =========================================================================
-    const SYSTEM_LINGUISTIC_PROMPT = `Terjemahkan SEMUA teks/dialog/SFX komik (JP/EN/ZH) ke Bahasa Indonesia yang luwes dan natural. Wajib terjemahkan setiap kalimat secara lengkap dan utuh—JANGAN meringkas, memotong, atau melewati baris mana pun. Gunakan penulisan huruf normal (Sentence case, bukan HURUF KAPITAL SEMUA) agar seragam di semua balon. Pertahankan honorifik (-san/-kun/-chan/-sama/Senpai/Sensei) jika ada.`;
+    const SYSTEM_LINGUISTIC_PROMPT = `Terjemahkan SEMUA teks/dialog/narasi/SFX komik (JP/EN/ZH) pada gambar ke Bahasa Indonesia yang luwes dan natural. WAJIB baca dan terjemahkan SETIAP baris dan SETIAP kalimat dari awal sampai akhir secara lengkap dan utuh—JANGAN pernah meringkas menjadi 1 kalimat, JANGAN memotong, dan JANGAN melewati kalimat mana pun. Gunakan penulisan huruf normal (Sentence case, bukan HURUF KAPITAL SEMUA). Pertahankan honorifik (-san/-kun/-chan/-sama/Senpai/Sensei) jika ada.`;
 
     // =========================================================================
     // 2. APPLICATION STATE
@@ -854,8 +854,8 @@
       m.style.fontFamily = textEl.style.fontFamily || "'Comic Neue'";
       m.style.fontWeight = '700';
       m.style.lineHeight = textEl.style.lineHeight || '1.15';
-      m.style.wordBreak = textEl.style.wordBreak || 'keep-all';
-      m.style.overflowWrap = textEl.style.overflowWrap || 'normal';
+      m.style.wordBreak = textEl.style.wordBreak || 'normal';
+      m.style.overflowWrap = textEl.style.overflowWrap || 'break-word';
       m.style.whiteSpace = textEl.style.whiteSpace || 'normal';
       m.style.textAlign = textEl.style.textAlign || 'center';
       m.textContent = textEl.textContent;
@@ -960,8 +960,8 @@
           textEl.style.lineHeight = '1.15';
           textEl.style.fontFamily = "'Comic Neue'";
           textEl.style.color = b.bgStyle === 'black' ? '#ffffff' : b.textColor;
-          textEl.style.wordBreak = 'keep-all';
-          textEl.style.overflowWrap = 'normal';
+          textEl.style.wordBreak = 'normal';
+          textEl.style.overflowWrap = 'break-word';
           textEl.style.whiteSpace = 'normal';
           if (b.bgStyle === 'transparent' || b.bgStyle === 'white') {
             textEl.style.textShadow = '0 0 4px rgba(255,255,255,0.95), 0 0 6px rgba(255,255,255,0.85)';
@@ -1107,7 +1107,7 @@
     // 6. MANUAL BALLOON SELECTION (DRAG TO SELECT)
     // =========================================================================
     function getCanvasCoords(e) {
-      const rect = el.canvasWrapper.getBoundingClientRect();
+      const rect = (el.overlayLayer || el.canvasWrapper).getBoundingClientRect();
       const clientX = e.touches ? e.touches[0].clientX : e.clientX;
       const clientY = e.touches ? e.touches[0].clientY : e.clientY;
       const x = Math.max(0, Math.min(state.imageWidth, (clientX - rect.left) / state.zoom));
@@ -1149,6 +1149,7 @@
         }
         return;
       }
+      if (e.touches && e.touches.length > 1) return;
       if (e.target.closest('[data-balloon-box]') || e.target.closest('[data-resize-handle]') || e.target.closest('button')) return;
       e.preventDefault();
       state.isDrawing = true;
@@ -1358,14 +1359,24 @@
     }
 
     function cropBalloonBase64(b) {
-      const maxDim = 768;
-      const scale = Math.min(1, maxDim / Math.max(b.w, b.h));
+      const seg = (state.segments && state.segments.find(s => (s.pageIdx ?? 0) === (b.pageIdx ?? 0))) || { x: 0, y: 0, w: state.imageWidth, h: state.imageHeight };
+      const segX = seg.x || 0;
+      const segW = seg.w || state.imageWidth;
+      const pad = Math.min(10, Math.max(3, Math.round(Math.min(b.w, b.h) * 0.06)));
+      const sx = Math.max(segX, b.x - pad);
+      const sy = Math.max(seg.y, b.y - pad);
+      const ex = Math.min(segX + segW, b.x + b.w + pad);
+      const ey = Math.min(seg.y + seg.h, b.y + b.h + pad);
+      const sw = Math.max(1, ex - sx);
+      const sh = Math.max(1, ey - sy);
+      const maxDim = 1200;
+      const scale = Math.min(1, maxDim / Math.max(sw, sh));
       const off = document.createElement('canvas');
-      off.width = Math.max(1, Math.round(b.w * scale));
-      off.height = Math.max(1, Math.round(b.h * scale));
+      off.width = Math.max(1, Math.round(sw * scale));
+      off.height = Math.max(1, Math.round(sh * scale));
       const offCtx = off.getContext('2d');
-      drawRegionFromSegments(offCtx, b.x, b.y, b.w, b.h, off.width, off.height);
-      return off.toDataURL('image/jpeg', 0.86).split(',')[1];
+      drawRegionFromSegments(offCtx, sx, sy, sw, sh, off.width, off.height);
+      return off.toDataURL('image/jpeg', 0.92).split(',')[1];
     }
 
     function cropContextBase64(b) {
@@ -1477,7 +1488,9 @@
       const h = Math.min(seg.y + seg.h - y, rawH + pad * 2);
       const candidate = { x, y, w, h };
 
+      const segPageIdx = seg.pageIdx ?? 0;
       const duplicate = state.balloons.some(existing => {
+        if ((existing.pageIdx ?? 0) !== segPageIdx) return false;
         if (computeIoU(existing, candidate) > 0.4) return true;
         const ix1 = Math.max(existing.x, candidate.x);
         const iy1 = Math.max(existing.y, candidate.y);
@@ -1556,13 +1569,10 @@
         }
         if (!clusters.length) return box;
 
-        let bestCluster = clusters[0];
-        if (clusters.length > 1) {
-          bestCluster = clusters.reduce((a, b) => (b.ink > a.ink ? b : a), clusters[0]);
-        }
-
-        const topC = bestCluster.start;
-        const botC = bestCluster.end;
+        const validClusters = clusters.filter(c => c.ink >= 4);
+        const activeClusters = validClusters.length ? validClusters : clusters;
+        const topC = activeClusters[0].start;
+        const botC = activeClusters[activeClusters.length - 1].end;
 
         const subColInk = new Uint16Array(cw);
         for (let y = topC; y <= botC; y++) {
@@ -1578,10 +1588,12 @@
         let rightC = cw - 1;
         while (rightC > leftC && subColInk[rightC] === 0) rightC--;
 
+        const segX = seg.x || 0;
+        const segW = seg.w || state.imageWidth;
         const pad = 6;
-        const nx = Math.max(0, Math.round(box.x + leftC / scale - pad));
+        const nx = Math.max(segX, Math.round(box.x + leftC / scale - pad));
         const ny = Math.max(seg.y, Math.round(box.y + topC / scale - pad));
-        const nw = Math.min(state.imageWidth - nx, Math.max(20, Math.round((rightC - leftC + 1) / scale + pad * 2)));
+        const nw = Math.min(segX + segW - nx, Math.max(20, Math.round((rightC - leftC + 1) / scale + pad * 2)));
         const nh = Math.min(seg.y + seg.h - ny, Math.max(20, Math.round((botC - topC + 1) / scale + pad * 2)));
 
         return { x: nx, y: ny, w: nw, h: nh };
@@ -1606,7 +1618,7 @@
       b.status = 'loading';
       renderOverlays();
 
-      const promptText = `Sumber:${getLangHint()}. Terjemahkan SEMUA tulisan pada gambar ini (dialog, narasi, biodata/profil, papan nama, angka/satuan, atau SFX) ke Bahasa Indonesia secara lengkap dan utuh tanpa meringkas. JSON:{"t":"terjemahan ID lengkap"}`;
+      const promptText = `Sumber:${getLangHint()}. Baca dan terjemahkan SEMUA baris & kalimat pada gambar ini (dialog, narasi, biodata/profil, papan nama, angka/satuan, atau SFX) ke Bahasa Indonesia secara utuh dari awal hingga akhir. Jangan ringkas menjadi 1 kalimat jika teks aslinya terdiri dari beberapa kalimat. JSON:{"t":"terjemahan ID lengkap semua kalimat"}`;
       const base64Img = cropBalloonBase64(b);
 
       const requestWithLevel = async (level) => {
@@ -1619,7 +1631,7 @@
             ]
           }],
           generationConfig: {
-            maxOutputTokens: 1024,
+            maxOutputTokens: 2048,
             thinkingConfig: { thinkingLevel: level },
             responseMimeType: 'application/json'
           }
@@ -1639,13 +1651,13 @@
       try {
         let tr = '';
         try {
-          tr = await requestWithLevel('MINIMAL');
+          tr = await requestWithLevel('LOW');
         } catch (firstErr) {
           if (/Diblokir filter API|Server Sedang Padat/i.test(firstErr.message || '')) throw firstErr;
           tr = '';
         }
         if (!tr) {
-          tr = await requestWithLevel('LOW');
+          tr = await requestWithLevel('MEDIUM');
         }
         if (!tr) {
           if (opts.dropIfEmpty) {
@@ -1730,7 +1742,7 @@
     function getSegmentBase64(seg) {
       const segX = seg.x || 0;
       const segW = seg.w || state.imageWidth;
-      const maxDim = 1024;
+      const maxDim = 1600;
       const scale = Math.min(1, maxDim / Math.max(segW, seg.h));
       const off = document.createElement('canvas');
       off.width = Math.max(1, Math.round(segW * scale));
@@ -1741,7 +1753,7 @@
       } else {
         drawRegionFromSegments(offCtx, segX, seg.y, segW, seg.h, off.width, off.height);
       }
-      return off.toDataURL('image/jpeg', 0.80).split(',')[1];
+      return off.toDataURL('image/jpeg', 0.90).split(',')[1];
     }
 
     function computeIoU(a, b) {
