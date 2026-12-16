@@ -153,7 +153,7 @@
             <i data-lucide="image-plus" class="w-7 h-7"></i>
           </div>
           <h2 class="text-base font-semibold text-white mb-1">Upload Halaman Manga</h2>
-          <p class="text-xs text-zinc-400 mb-4 leading-relaxed">Seret & lepas hingga <b>200 gambar</b> (PNG, JPG, WEBP) atau file <b>.ZIP / .RAR</b> (maks. 200 halaman) ke sini, atau klik untuk memilih file.</p>
+          <p class="text-xs text-zinc-400 mb-4 leading-relaxed">Seret & lepas hingga <b>300 gambar</b> (PNG, JPG, WEBP) atau file <b>.ZIP / .RAR</b> (maks. 300 halaman) ke sini, atau klik untuk memilih file.</p>
           <div class="flex flex-wrap justify-center gap-2">
             <span class="px-3 py-1.5 rounded-lg bg-pink-500 hover:bg-pink-400 text-white text-xs font-medium">Pilih File Gambar</span>
           </div>
@@ -282,7 +282,7 @@
       { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_NONE' }
     ];
 
-    const MAX_PAGES = 200;
+    const MAX_PAGES = 300;
     const state = {
       segments: [], // [{ x, y, w, h, img, src }] slices of manga pages
       loadedImages: [],
@@ -415,7 +415,7 @@
     });
 
     // =========================================================================
-    // 4. IMAGE LOADING & ZIP/RAR ARCHIVE EXTRACTION (UP TO 200 PAGES)
+    // 4. IMAGE LOADING & ZIP/RAR ARCHIVE EXTRACTION (UP TO 300 PAGES)
     // =========================================================================
     let cachedUnrar = null;
 
