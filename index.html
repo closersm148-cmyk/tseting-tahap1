@@ -13,6 +13,7 @@
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Comic+Neue:wght@700&display=swap" />
@@ -82,7 +83,7 @@
           <i data-lucide="upload" class="w-3.5 h-3.5 sm:w-4 sm:h-4"></i>
           <span>Upload Manga</span>
         </label>
-        <input id="fileInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif,.zip,.rar,.cbz,.cbr" multiple class="hidden" />
+        <input id="fileInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,.pdf,.zip,.rar,.cbz,.cbr" multiple class="hidden" />
 
         <div class="flex items-center gap-1 bg-zinc-950/80 backdrop-blur-md border border-white/15 rounded-xl px-1.5 py-1 sm:h-10 shadow-md">
           <button id="btnZoomOut" type="button" class="p-1.5 rounded-lg bg-zinc-800/80 hover:bg-zinc-700 text-zinc-200 transition" title="Perkecil" aria-label="Zoom Out">
@@ -153,7 +154,7 @@
             <i data-lucide="image-plus" class="w-7 h-7"></i>
           </div>
           <h2 class="text-base font-semibold text-white mb-1">Upload Halaman Manga</h2>
-          <p class="text-xs text-zinc-400 mb-4 leading-relaxed">Seret & lepas hingga <b>300 gambar</b> (PNG, JPG, WEBP) atau file <b>.ZIP / .RAR</b> (maks. 300 halaman) ke sini, atau klik untuk memilih file.</p>
+          <p class="text-xs text-zinc-400 mb-4 leading-relaxed">Seret & lepas hingga <b>300 gambar</b> (PNG, JPG, WEBP) atau file <b>.PDF / .ZIP / .RAR</b> (maks. 300 halaman) ke sini, atau klik untuk memilih file.</p>
           <div class="flex flex-wrap justify-center gap-2">
             <span class="px-3 py-1.5 rounded-lg bg-pink-500 hover:bg-pink-400 text-white text-xs font-medium">Pilih File Gambar</span>
           </div>
@@ -268,7 +269,7 @@
     // =========================================================================
     // 1. MANGA TRANSLATION PROMPT
     // =========================================================================
-    const SYSTEM_LINGUISTIC_PROMPT = `Terjemahkan SEMUA teks/dialog/narasi/SFX komik (JP/EN/ZH) pada gambar ke Bahasa Indonesia yang luwes dan natural. WAJIB baca dan terjemahkan SETIAP baris dan SETIAP kalimat dari awal sampai akhir secara lengkap dan utuh—JANGAN pernah meringkas menjadi 1 kalimat, JANGAN memotong, dan JANGAN melewati kalimat mana pun. Gunakan penulisan huruf normal (Sentence case, bukan HURUF KAPITAL SEMUA). Pertahankan honorifik (-san/-kun/-chan/-sama/Senpai/Sensei) jika ada.`;
+    const SYSTEM_LINGUISTIC_PROMPT = `Kamu penerjemah komik profesional (JP/EN/ZH → Bahasa Indonesia). Pertama, transkripsikan SEMUA baris/kalimat asli yang terlihat pada gambar ke field "src" secara verbatim tanpa melewatkan 1 kata pun. Kedua, terjemahkan SELURUH isi "src" tersebut ke field "t" dalam Bahasa Indonesia yang luwes dan natural—WAJIB sama lengkapnya (setiap kalimat diterjemahkan, DILARANG meringkas, DILARANG memotong, DILARANG menjadi 1 kalimat jika aslinya banyak kalimat). Gunakan Sentence case (bukan HURUF KAPITAL SEMUA). Pertahankan honorifik (-san/-kun/-chan/-sama/Senpai/Sensei).`;
 
     // =========================================================================
     // 2. APPLICATION STATE
@@ -684,10 +685,54 @@
       applyViewDirectionLayout(false);
     }
 
+    async function extractPdfImages(file) {
+      if (!window.pdfjsLib) {
+        throw new Error('Library PDF.js belum termuat. Pastikan koneksi internet aktif lalu muat ulang halaman.');
+      }
+      pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+      showToast('Membaca file PDF...', 'info');
+      const arrayBuffer = await file.arrayBuffer();
+      const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+      const total = pdf.numPages || 0;
+      const truncated = total > MAX_PAGES;
+      const count = Math.min(total, MAX_PAGES);
+      const items = [];
+
+      for (let pageNum = 1; pageNum <= count; pageNum++) {
+        if (count > 3 && (pageNum === 1 || pageNum % 5 === 0 || pageNum === count)) {
+          showToast(`Merender halaman PDF ${pageNum}/${count}...`, 'info');
+        }
+        const page = await pdf.getPage(pageNum);
+        const baseViewport = page.getViewport({ scale: 1 });
+        const targetWidth = Math.min(1400, Math.max(900, baseViewport.width * 1.5));
+        const scale = Math.min(2.5, Math.max(0.5, targetWidth / Math.max(1, baseViewport.width)));
+        const viewport = page.getViewport({ scale });
+
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(viewport.width));
+        canvas.height = Math.max(1, Math.round(viewport.height));
+        const cctx = canvas.getContext('2d');
+        cctx.fillStyle = '#ffffff';
+        cctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        await page.render({ canvasContext: cctx, viewport }).promise;
+        const blob = await new Promise((resolve, reject) => {
+          canvas.toBlob((b) => (b ? resolve(b) : reject(new Error(`Gagal merender halaman ${pageNum}`))), 'image/jpeg', 0.90);
+        });
+        items.push({ name: `page_${pageNum}.jpg`, blob });
+        canvas.width = 0;
+        canvas.height = 0;
+        page.cleanup();
+      }
+      if (pdf.cleanup) await pdf.cleanup();
+      return { items, truncated };
+    }
+
     async function handleFiles(fileList) {
       const files = [...fileList].filter(Boolean);
       if (!files.length) return;
 
+      const pdfFile = files.find(f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name));
       const archiveFile = files.find(f => /\.(zip|cbz|rar|cbr)$/i.test(f.name));
       const imageFiles = files
         .filter(f => (f.type && f.type.startsWith('image/')) || isImageFileName(f.name))
@@ -697,7 +742,15 @@
         let blobs = [];
         let truncated = false;
 
-        if (archiveFile) {
+        if (pdfFile) {
+          const res = await extractPdfImages(pdfFile);
+          blobs = res.items.map(item => item.blob);
+          truncated = res.truncated;
+          if (!blobs.length) {
+            showToast('Tidak ditemukan halaman di dalam file PDF.', 'warn');
+            return;
+          }
+        } else if (archiveFile) {
           const isRar = /\.(rar|cbr)$/i.test(archiveFile.name);
           const res = isRar ? await extractRarImages(archiveFile) : await extractZipImages(archiveFile);
           blobs = res.items.map(item => item.blob);
@@ -710,7 +763,7 @@
           truncated = imageFiles.length > MAX_PAGES;
           blobs = imageFiles.slice(0, MAX_PAGES);
         } else {
-          showToast('Pilih gambar (PNG, JPG, WEBP) atau file arsip (.ZIP / .RAR).', 'warn');
+          showToast('Pilih gambar (PNG, JPG, WEBP), file .PDF, atau arsip (.ZIP / .RAR).', 'warn');
           return;
         }
 
@@ -951,7 +1004,15 @@
           errEl.type = 'button';
           errEl.setAttribute('data-retry-btn', 'true');
           errEl.className = 'text-[10px] bg-rose-950/90 hover:bg-rose-900 text-rose-200 px-2 py-0.5 rounded shadow cursor-pointer';
-          errEl.textContent = 'Gagal · Klik untuk ulangi';
+          const errMsg = String(b.sourceText || '');
+          const shortErr = /Kuota Harian/i.test(errMsg) ? 'Kuota habis'
+            : /429|Batas API/i.test(errMsg) ? 'Limit 429'
+            : /Server Sedang Padat/i.test(errMsg) ? 'Server padat'
+            : /Diblokir/i.test(errMsg) ? 'Diblokir'
+            : /kosong/i.test(errMsg) ? 'Kosong'
+            : 'Gagal';
+          errEl.textContent = `${shortErr} · Klik ulangi`;
+          if (errMsg) errEl.title = errMsg;
           ['mousedown', 'touchstart', 'mouseup', 'touchend'].forEach((evtName) => {
             errEl.addEventListener(evtName, (e) => e.stopPropagation());
           });
@@ -1295,7 +1356,7 @@
         // Fallback recovery if items/balloons array was truncated mid-stream
         if (cleaned.includes('"items"') || cleaned.includes('"balloons"')) {
           const items = [];
-          const objMatches = cleaned.match(/\{[^{}]*(?:"t"\s*:\s*"(?:\\.|[^"\\])*"|"box_2d"\s*:\s*\[[^\]]+\])[^{}]*\}/g) || [];
+          const objMatches = cleaned.match(/\{[^{}]*(?:"t"\s*:\s*"(?:\\.|[^"\\])*"|"src"\s*:\s*"(?:\\.|[^"\\])*"|"box_2d"\s*:\s*\[[^\]]+\])[^{}]*\}/g) || [];
           for (const m of objMatches) {
             try { items.push(JSON.parse(m)); } catch (_) {}
           }
@@ -1388,8 +1449,8 @@
         await new Promise(r => setTimeout(r, _apiCooldownUntil - now));
       }
       const elapsed = Date.now() - _lastApiCallAt;
-      if (elapsed < 450) {
-        await new Promise(r => setTimeout(r, 450 - elapsed));
+      if (elapsed < 1100) {
+        await new Promise(r => setTimeout(r, 1100 - elapsed));
       }
       _lastApiCallAt = Date.now();
     }
@@ -1435,6 +1496,10 @@
             throw new Error('Server Sedang Padat');
           }
           if (isRateLimit) {
+            const isDailyQuota = /perday|per day|daily|quota exceeded.*day/i.test(msg + JSON.stringify(data?.error?.details || ''));
+            if (isDailyQuota) {
+              throw new Error('Kuota Harian API Key habis (RPD). Coba lagi besok atau ganti API Key.');
+            }
             if (attempt < retries) {
               const waitMs = parseRetryDelayMs(data, attempt);
               _apiCooldownUntil = Math.max(_apiCooldownUntil, Date.now() + waitMs);
@@ -1655,8 +1720,8 @@
       const maxSide = Math.max(b?.w || 0, b?.h || 0);
       const isSmall = area < 18000 && maxSide < 170;
       return isSmall
-        ? { primary: 'MINIMAL', fallback: 'LOW', maxTokens: 512, isSmall: true }
-        : { primary: 'MEDIUM', fallback: 'HIGH', maxTokens: 2048, isSmall: false };
+        ? { primary: 'MINIMAL', fallback: 'LOW', maxTokens: 1024, isSmall: true }
+        : { primary: 'MEDIUM', fallback: 'HIGH', maxTokens: 4096, isSmall: false };
     }
 
     async function translateBalloon(id, opts = {}) {
@@ -1686,7 +1751,7 @@
       renderOverlays();
 
       const adaptive = getAdaptiveThinkingConfig(b);
-      const promptText = `Sumber:${getLangHint()}. Baca dan terjemahkan SEMUA baris & kalimat pada gambar ini (dialog, narasi, biodata/profil, papan nama, angka/satuan, atau SFX) ke Bahasa Indonesia secara utuh dari awal hingga akhir. Jangan ringkas menjadi 1 kalimat jika teks aslinya terdiri dari beberapa kalimat. JSON:{"t":"terjemahan ID lengkap semua kalimat"}`;
+      const promptText = `Sumber:${getLangHint()}. Transkripsikan seluruh teks asli pada gambar ke "src", lalu terjemahkan setiap baris dan kalimatnya secara utuh ke "t" (Bahasa Indonesia). Jangan meringkas atau memotong kalimat. JSON:{"src":"teks asli lengkap","t":"terjemahan ID lengkap"}`;
 
       const requestWithLevel = async (level) => {
         const data = await callGeminiWithRetry(apiKey, {
@@ -1773,7 +1838,7 @@
         }
 
         const parts = [{
-          text: `Sumber:${getLangHint()}. Terjemahkan SEMUA balon berlabel ID di bawah ke Bahasa Indonesia secara lengkap dan utuh (jangan ringkas menjadi 1 kalimat jika aslinya banyak kalimat). JSON:{"items":[{"id":1,"t":"terjemahan lengkap"}]}`
+          text: `Sumber:${getLangHint()}. Untuk SETIAP balon berlabel ID di bawah, transkripsikan seluruh teks aslinya ke "src" lalu terjemahkan semua kalimatnya secara lengkap ke "t" (Bahasa Indonesia). DILARANG meringkas atau memotong kalimat. JSON:{"items":[{"id":1,"src":"teks asli lengkap","t":"terjemahan ID lengkap"}]}`
         }];
         const chunkCrops = new Map();
         const uncachedChunk = [];
@@ -1814,7 +1879,7 @@
             systemInstruction: { parts: [{ text: SYSTEM_LINGUISTIC_PROMPT }] },
             contents: [{ parts }],
             generationConfig: {
-              maxOutputTokens: 4096,
+              maxOutputTokens: 8192,
               thinkingConfig: { thinkingLevel: allSmall ? 'MINIMAL' : 'MEDIUM' },
               responseMimeType: 'application/json'
             }
@@ -1836,8 +1901,23 @@
             }
           });
           renderOverlays();
-        } catch (_) {
-          // Fall back individually below
+        } catch (batchErr) {
+          const bMsg = String(batchErr?.message || '');
+          const isFatalApiErr = /Kuota Harian|429|Batas API|Server Sedang Padat/i.test(bMsg);
+          if (isFatalApiErr) {
+            for (let j = i; j < pending.length; j++) {
+              const rem = pending[j];
+              if (rem.status !== 'done') {
+                rem.status = 'error';
+                rem.sourceText = bMsg;
+                errCount++;
+              }
+            }
+            renderOverlays();
+            showToast(bMsg, 'error');
+            return doneCount;
+          }
+          // Non-fatal JSON/parse error: fall back individually below
         }
 
         const missed = uncachedChunk.filter(b => !resolvedIds.has(b.id));
@@ -1846,7 +1926,13 @@
           const ok = await translateBalloon(b.id, { silent: true, dropIfEmpty: !!opts.dropIfEmpty });
           const afterExists = state.balloons.some(item => item.id === b.id);
           if (ok) doneCount++;
-          else if (beforeExists && afterExists) errCount++;
+          else if (beforeExists && afterExists) {
+            errCount++;
+            if (/Kuota Harian|429|Batas API|Server Sedang Padat/i.test(b.sourceText || '')) {
+              showToast(b.sourceText, 'error');
+              return doneCount;
+            }
+          }
         }
       }
 
