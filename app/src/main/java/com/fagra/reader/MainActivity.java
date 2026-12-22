@@ -5,9 +5,13 @@ import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.pdf.PdfRenderer;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.webkit.JavascriptInterface;
@@ -30,7 +34,15 @@ import androidx.webkit.WebViewAssetLoader;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedInputStream;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -39,12 +51,21 @@ import java.util.Map;
 public class MainActivity extends AppCompatActivity {
 
     private static final String APP_HOST = "appassets.androidplatform.net";
+    private static final String LIVE_INDEX_URL = "https://raw.githubusercontent.com/closersm148-cmyk/TEST3/main/app/src/main/assets/www/index.html";
+    private static final String LIVE_INDEX_FILE = "live_index.html";
+
     private WebView webView;
     private WebViewAssetLoader assetLoader;
     private ValueCallback<Uri[]> fallbackFileCallback;
 
     private ActivityResultLauncher<Intent> nativePickerLauncher;
     private ActivityResultLauncher<Intent> webChooserLauncher;
+
+    // Cache PdfRenderer native agar membuka & geser halaman PDF secepat Adobe PDF
+    private final Object pdfLock = new Object();
+    private String cachedPdfUri = null;
+    private ParcelFileDescriptor cachedPdfPfd = null;
+    private PdfRenderer cachedPdfRenderer = null;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -77,10 +98,8 @@ public class MainActivity extends AppCompatActivity {
                         try {
                             cr.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
                         } catch (Exception ignored) {
-                            // Beberapa file provider tidak mendukung persistable flag; tetap lanjut baca
                         }
-                        JSONObject obj = queryUriMeta(cr, uri);
-                        arr.put(obj);
+                        arr.put(queryUriMeta(cr, uri));
                     }
                     final String json = JSONObject.quote(arr.toString());
                     webView.post(() -> webView.evaluateJavascript(
@@ -138,8 +157,30 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 Uri reqUri = request.getUrl();
-                if (reqUri != null && APP_HOST.equals(reqUri.getHost()) && "/native-file".equals(reqUri.getPath())) {
-                    return serveNativeContentUri(reqUri.getQueryParameter("uri"));
+                if (reqUri != null && APP_HOST.equals(reqUri.getHost())) {
+                    String path = reqUri.getPath();
+                    // Muat index.html hasil Live Update jika ada
+                    if ("/assets/www/index.html".equals(path)) {
+                        File live = new File(getFilesDir(), LIVE_INDEX_FILE);
+                        if (live.exists() && live.length() > 1024) {
+                            try {
+                                Map<String, String> headers = new HashMap<>();
+                                headers.put("Cache-Control", "no-store");
+                                return new WebResourceResponse("text/html", "UTF-8", 200, "OK", headers, new FileInputStream(live));
+                            } catch (Exception ignored) {
+                            }
+                        }
+                    }
+                    if ("/native-pdf-page".equals(path)) {
+                        return serveNativePdfPage(
+                                reqUri.getQueryParameter("uri"),
+                                reqUri.getQueryParameter("page"),
+                                reqUri.getQueryParameter("w")
+                        );
+                    }
+                    if ("/native-file".equals(path)) {
+                        return serveNativeContentUri(reqUri.getQueryParameter("uri"));
+                    }
                 }
                 return assetLoader.shouldInterceptRequest(reqUri);
             }
@@ -179,6 +220,98 @@ public class MainActivity extends AppCompatActivity {
         });
 
         webView.loadUrl("https://" + APP_HOST + "/assets/www/index.html");
+    }
+
+    @Override
+    protected void onDestroy() {
+        closeCachedPdf();
+        super.onDestroy();
+    }
+
+    private void closeCachedPdf() {
+        synchronized (pdfLock) {
+            try {
+                if (cachedPdfRenderer != null) cachedPdfRenderer.close();
+            } catch (Exception ignored) {}
+            try {
+                if (cachedPdfPfd != null) cachedPdfPfd.close();
+            } catch (Exception ignored) {}
+            cachedPdfRenderer = null;
+            cachedPdfPfd = null;
+            cachedPdfUri = null;
+        }
+    }
+
+    private PdfRenderer getOrOpenPdfRenderer(String uriStr) throws Exception {
+        if (uriStr.equals(cachedPdfUri) && cachedPdfRenderer != null) {
+            return cachedPdfRenderer;
+        }
+        closeCachedPdf();
+        Uri uri = Uri.parse(uriStr);
+        ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(uri, "r");
+        if (pfd == null) throw new IllegalStateException("Tidak bisa membuka file PDF.");
+        cachedPdfPfd = pfd;
+        cachedPdfRenderer = new PdfRenderer(pfd);
+        cachedPdfUri = uriStr;
+        return cachedPdfRenderer;
+    }
+
+    private WebResourceResponse serveNativePdfPage(@Nullable String uriStr, @Nullable String pageStr, @Nullable String wStr) {
+        if (uriStr == null || uriStr.isEmpty()) {
+            return new WebResourceResponse("text/plain", "UTF-8", 400, "Bad Request", null, null);
+        }
+        int pageIdx = 0;
+        int reqW = 1080;
+        try { pageIdx = Integer.parseInt(pageStr); } catch (Exception ignored) {}
+        try { reqW = Integer.parseInt(wStr); } catch (Exception ignored) {}
+        reqW = Math.max(600, Math.min(1600, reqW));
+
+        byte[] jpegBytes;
+        synchronized (pdfLock) {
+            PdfRenderer.Page page = null;
+            Bitmap bitmap = null;
+            try {
+                PdfRenderer renderer = getOrOpenPdfRenderer(uriStr);
+                if (pageIdx < 0 || pageIdx >= renderer.getPageCount()) {
+                    return new WebResourceResponse("text/plain", "UTF-8", 404, "Page Not Found", null, null);
+                }
+                page = renderer.openPage(pageIdx);
+                int pw = Math.max(1, page.getWidth());
+                int ph = Math.max(1, page.getHeight());
+                float scale = (float) reqW / (float) pw;
+                int bw = Math.max(1, Math.round(pw * scale));
+                int bh = Math.max(1, Math.round(ph * scale));
+                // Batasi tinggi ekstrem agar tidak OOM di HP RAM kecil
+                if (bh > 4096) {
+                    float clamp = 4096f / (float) bh;
+                    bh = 4096;
+                    bw = Math.max(1, Math.round(bw * clamp));
+                }
+
+                bitmap = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+                Canvas canvas = new Canvas(bitmap);
+                canvas.drawColor(Color.WHITE);
+                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+
+                ByteArrayOutputStream baos = new ByteArrayOutputStream(bw * bh / 8);
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 88, baos);
+                jpegBytes = baos.toByteArray();
+            } catch (Exception e) {
+                return new WebResourceResponse("text/plain", "UTF-8", 500, "Render Error", null, null);
+            } finally {
+                if (page != null) {
+                    try { page.close(); } catch (Exception ignored) {}
+                }
+                if (bitmap != null && !bitmap.isRecycled()) {
+                    bitmap.recycle();
+                }
+            }
+        }
+
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Cache-Control", "no-store");
+        headers.put("Access-Control-Allow-Origin", "https://" + APP_HOST);
+        return new WebResourceResponse("image/jpeg", null, 200, "OK", headers, new ByteArrayInputStream(jpegBytes));
     }
 
     private JSONObject queryUriMeta(ContentResolver cr, Uri uri) {
@@ -232,14 +365,14 @@ public class MainActivity extends AppCompatActivity {
             ContentResolver cr = getContentResolver();
             String mime = cr.getType(uri);
             if (mime == null || mime.isEmpty()) mime = "application/octet-stream";
-            InputStream stream = cr.openInputStream(uri);
-            if (stream == null) {
+            InputStream raw = cr.openInputStream(uri);
+            if (raw == null) {
                 return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", null, null);
             }
             Map<String, String> headers = new HashMap<>();
             headers.put("Cache-Control", "no-store");
             headers.put("Access-Control-Allow-Origin", "https://" + APP_HOST);
-            return new WebResourceResponse(mime, null, 200, "OK", headers, stream);
+            return new WebResourceResponse(mime, null, 200, "OK", headers, new BufferedInputStream(raw, 65536));
         } catch (Exception e) {
             return new WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", null, null);
         }
@@ -254,10 +387,101 @@ public class MainActivity extends AppCompatActivity {
         nativePickerLauncher.launch(intent);
     }
 
+    private void runLiveUpdate() {
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(LIVE_INDEX_URL + "?t=" + System.currentTimeMillis());
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(20000);
+                conn.setUseCaches(false);
+                int code = conn.getResponseCode();
+                if (code != 200) {
+                    notifyUpdateResult(false, "Gagal mengunduh (HTTP " + code + "). Pastikan repo TEST3 Public.");
+                    return;
+                }
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                try (InputStream is = new BufferedInputStream(conn.getInputStream())) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = is.read(buf)) >= 0) {
+                        baos.write(buf, 0, n);
+                    }
+                }
+                byte[] bytes = baos.toByteArray();
+                String check = new String(bytes, 0, Math.min(bytes.length, 512), "UTF-8").toLowerCase();
+                if (bytes.length < 2048 || (!check.contains("<!doctype html") && !check.contains("<html"))) {
+                    notifyUpdateResult(false, "File update tidak valid.");
+                    return;
+                }
+                File tmp = new File(getFilesDir(), LIVE_INDEX_FILE + ".tmp");
+                File dest = new File(getFilesDir(), LIVE_INDEX_FILE);
+                try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                    fos.write(bytes);
+                }
+                if (dest.exists()) dest.delete();
+                if (!tmp.renameTo(dest)) {
+                    try (FileOutputStream fos = new FileOutputStream(dest)) {
+                        fos.write(bytes);
+                    }
+                    tmp.delete();
+                }
+                notifyUpdateResult(true, "Update berhasil! Memuat versi terbaru...");
+            } catch (Exception e) {
+                notifyUpdateResult(false, "Gagal terhubung ke GitHub: " + (e.getMessage() == null ? "Cek koneksi internet." : e.getMessage()));
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }).start();
+    }
+
+    private void notifyUpdateResult(boolean ok, String msg) {
+        final String qMsg = JSONObject.quote(msg == null ? "" : msg);
+        webView.post(() -> webView.evaluateJavascript(
+                "window.__onNativeUpdateResult && window.__onNativeUpdateResult(" + ok + ", " + qMsg + ");",
+                null
+        ));
+    }
+
     public class FaGraBridge {
         @JavascriptInterface
         public void openFilePicker() {
             runOnUiThread(() -> launchDocumentPicker());
+        }
+
+        @JavascriptInterface
+        public String getPdfInfo(String uriStr) {
+            JSONObject obj = new JSONObject();
+            synchronized (pdfLock) {
+                PdfRenderer.Page page = null;
+                try {
+                    PdfRenderer renderer = getOrOpenPdfRenderer(uriStr);
+                    int count = renderer.getPageCount();
+                    int w = 0;
+                    int h = 0;
+                    if (count > 0) {
+                        page = renderer.openPage(0);
+                        w = page.getWidth();
+                        h = page.getHeight();
+                    }
+                    obj.put("pageCount", count);
+                    obj.put("width", w);
+                    obj.put("height", h);
+                } catch (Exception e) {
+                    try { obj.put("error", e.getMessage()); } catch (Exception ignored) {}
+                } finally {
+                    if (page != null) {
+                        try { page.close(); } catch (Exception ignored) {}
+                    }
+                }
+            }
+            return obj.toString();
+        }
+
+        @JavascriptInterface
+        public void updateFromGitHub() {
+            runLiveUpdate();
         }
 
         @JavascriptInterface
